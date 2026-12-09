@@ -85,6 +85,38 @@ export interface WrongEntry {
   paperTitle: string;
 }
 
+/** AI 智能分析：单个薄弱点诊断 */
+export interface AiWeakness {
+  /** 模块名（常识判断/言语理解…） */
+  module: string;
+  /** 问题描述（如：主旨概括题易选片面表述） */
+  issue: string;
+  /** 针对性建议列表 */
+  suggestions: string[];
+}
+
+/** AI 智能分析：专项训练计划（一天一条） */
+export interface AiPlanDay {
+  /** 第几天 */
+  day: number;
+  /** 当日主题 */
+  focus: string;
+  /** 当日任务列表 */
+  tasks: string[];
+}
+
+/** AI 智能分析结果（错题本页"AI 智能分析"） */
+export interface WrongAnalysis {
+  /** 总体诊断一句话 */
+  summary: string;
+  /** 薄弱点列表（按严重程度排序） */
+  weaknesses: AiWeakness[];
+  /** 多日专项错题训练计划 */
+  plan: AiPlanDay[];
+  /** 学习方向与整体建议 */
+  overallAdvice: string;
+}
+
 /** 模块统计（弱项诊断） */
 export interface ModuleStat {
   module: string;

@@ -34,7 +34,9 @@ export default function HistoryPage() {
         </div>
       ) : (
         <div className="card" style={{ padding: 8 }}>
-          <table className="attempts">
+          {/* 手机端窄屏：表格横向滚动，不撑破布局 */}
+          <div className="table-scroll">
+            <table className="attempts">
             <thead>
               <tr>
                 <th>试卷</th>
@@ -65,7 +67,8 @@ export default function HistoryPage() {
                 );
               })}
             </tbody>
-          </table>
+            </table>
+          </div>
         </div>
       )}
     </>

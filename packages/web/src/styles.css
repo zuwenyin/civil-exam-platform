@@ -348,6 +348,65 @@ select:focus, input:focus { border-color: var(--brand); }
 }
 .explain-box b { color: var(--ink); }
 
+/* 错题本：AI 智能分析 */
+.ai-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 18px;
+}
+.question-head.clickable { cursor: pointer; }
+.q-expand { margin-left: auto; color: var(--brand); font-size: 13px; font-weight: 600; }
+.stem-preview {
+  margin-top: 8px;
+  color: var(--ink-mid);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 16px;
+  overflow-y: auto;
+  z-index: 50;
+}
+.modal {
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 24px;
+  max-width: 680px;
+  width: 100%;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.3);
+}
+.modal h2 { margin: 0 0 8px; font-size: 20px; }
+.modal h3 { margin: 18px 0 8px; font-size: 16px; }
+.ai-summary {
+  background: var(--brand-soft, #eef2ff);
+  border-radius: 10px;
+  padding: 10px 14px;
+  color: var(--ink-mid);
+  line-height: 1.7;
+}
+.ai-weakness {
+  background: var(--surface-soft);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.ai-weakness ul { margin: 6px 0 0; padding-left: 20px; }
+.ai-plan { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ai-plan td { border: 1px solid var(--line, #e5e7eb); padding: 8px 12px; vertical-align: top; line-height: 1.7; }
+.ai-plan .day { white-space: nowrap; font-weight: 700; color: var(--brand); width: 72px; }
+.ai-plan ul { margin: 4px 0 0; padding-left: 20px; }
+.ai-advice { line-height: 1.8; color: var(--ink-mid); }
+.modal .btn { margin-top: 18px; }
+
 /* 结果页 */
 .score-panel {
   text-align: center;
@@ -496,3 +555,125 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
 .dialog-message { margin: 0 0 20px; font-size: 14px; line-height: 1.7; color: var(--ink-soft); }
 .dialog-actions { display: flex; gap: 10px; justify-content: center; }
 .dialog-actions .btn { min-width: 110px; }
+
+/* 区块标题（ComposePage / StatsPage / WrongsPage 共用） */
+.section-title { font-size: 17px; font-weight: 700; margin: 22px 0 12px; }
+
+/* 宽表格横向滚动容器（手机窄屏不撑破布局） */
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+/* ============================================================
+   多端响应式：PC（>1024）→ 平板（≤1024）→ 手机（≤640）
+   ============================================================ */
+
+/* ---- 平板：压缩留白，网格降为两列 ---- */
+@media (max-width: 1024px) {
+  .container { padding: 18px 16px 56px; }
+  .topbar-inner { padding: 10px 16px; }
+  .papers-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .score-stats { gap: 18px; }
+  .module-bars { max-width: 560px; }
+}
+
+/* ---- 手机：重排版，保证单手可用 ---- */
+@media (max-width: 640px) {
+  .container { padding: 12px 12px 76px; } /* 底部留出悬浮交卷条高度 */
+
+  /* 顶栏：品牌 + 用户区一行，导航横向滑动而非换行堆叠 */
+  .topbar-inner { padding: 8px 12px; gap: 10px; flex-wrap: nowrap; }
+  .brand { font-size: 17px; }
+  .brand .logo { width: 24px; height: 24px; font-size: 13px; }
+  .nav-links {
+    order: 3;
+    flex: 1 1 auto;
+    margin-left: 0;
+    overflow-x: auto;
+    scrollbar-width: none; /* Firefox */
+    -webkit-overflow-scrolling: touch;
+    gap: 14px;
+    padding-bottom: 2px;
+  }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links a { font-size: 14px; }
+  .theme-switch { margin-left: auto; }
+  .user-chip { margin-left: 0; }
+  .user-name { max-width: 72px; }
+
+  .page-title { font-size: 19px; }
+  .page-sub { font-size: 13px; margin-bottom: 14px; }
+
+  /* 试卷卡片：手机单列 */
+  .papers-grid { grid-template-columns: 1fr; }
+  .level-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+
+  /* 题目与选项：收窄内边距，题干字号微调 */
+  .question { padding: 14px 12px; margin-bottom: 10px; }
+  .q-stem { font-size: 15px; }
+  .option { padding: 9px 10px; font-size: 14.5px; }
+  .question-head { gap: 8px; }
+
+  /* 组卷盒子与筛选行 */
+  .compose-box { padding: 16px; }
+  .filters { gap: 8px; }
+  .filters select, .filters input { flex: 1 1 45%; min-width: 0; }
+  .module-chips .chip { padding: 5px 12px; font-size: 13px; }
+  .module-name { width: 64px; font-size: 13px; }
+  .module-bars { max-width: none; }
+  .count-row { flex-wrap: wrap; }
+
+  /* 成绩面板与统计 */
+  .score-panel { padding: 22px 14px; }
+  .score-num { font-size: 34px; }
+  .score-stats { flex-wrap: wrap; gap: 8px 14px; justify-content: center; }
+  .result-card { padding: 26px 14px; }
+
+  /* 弹窗：接近全宽，顶部留白收窄 */
+  .modal-overlay { padding: 16px 12px; }
+  .modal { padding: 18px 16px; }
+  .dialog { max-width: 100%; }
+
+  /* 登录卡片 */
+  .login-card { max-width: none; }
+  .login-wrap { min-height: 50vh; }
+
+  /* 底部悬浮交卷条（仅在答题页显示） */
+  .take-actions {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    display: flex;
+    gap: 10px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--card);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -2px 10px rgba(16, 24, 40, 0.08);
+  }
+  .take-actions .btn { flex: 1; }
+  .take-header { flex-direction: column; align-items: stretch; gap: 10px; }
+  /* 手机端头部不再重复放交卷按钮，统一由底部悬浮条承担 */
+  .take-header .btn { display: none; }
+
+  /* 分页与行内布局 */
+  .pager { gap: 8px; }
+  .pager .btn { padding: 8px 14px; font-size: 14px; }
+  .row-between { flex-direction: column; align-items: stretch; gap: 8px; }
+  .rank-banner { flex-direction: column; align-items: stretch; gap: 8px; }
+
+  /* AI 分析栏与闯关横幅：纵向排列，按钮全宽便于点按 */
+  .ai-bar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ai-bar .btn { width: 100%; }
+
+  /* 触控目标加大（退出按钮 / 主题按钮） */
+  .btn.small { padding: 8px 12px; font-size: 13px; }
+  .theme-btn { width: 34px; height: 34px; }
+}
+
+/* 底部操作条：PC 端流式居中，手机端媒体查询内改为悬浮固定 */
+.take-actions { display: flex; gap: 10px; justify-content: center; }
+
+/* 尊重系统的"减少动态效果"偏好 */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

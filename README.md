@@ -34,7 +34,7 @@ civil-exam-platform/
 ├── .oxlintrc.json          # oxlint 配置（typescript/react/reactHooks 插件）
 └── packages/
     ├── shared/             # 前后端共享领域类型（纯类型包）
-    ├── server/             # API 服务（端口 3100）
+    ├── server/             # API 服务（端口 3106）
     │   ├── src/index.ts        # 启动入口
     │   ├── src/auth.ts         # 密码 scrypt 哈希 + 会话 Cookie 常量
     │   ├── src/routes.ts       # 路由（免登录题库 + 需登录个人端点）
@@ -42,9 +42,10 @@ civil-exam-platform/
     │   ├── src/db/schema.ts     # 建表语句（换库时替换方言）
     │   ├── src/db/queries.ts    # 全部 SQL 集中处（迁移 MySQL/PG 的唯一改动面）
     │   ├── src/grading.ts      # 自动批改
+    │   ├── src/ai.ts           # AI 智能分析（OpenAI 兼容 LLM，默认 DeepSeek）
     │   ├── src/seed-data.ts    # 内置示例题
     │   └── src/import-cli.ts   # 题库导入 CLI
-    └── web/                 # React 前端（端口 5173，代理 /api → 3100）
+    └── web/                 # React 前端（端口 5173，代理 /api → 3106）
         └── src/pages/          # 试卷中心 / 作答 / 结果 / 题库浏览 / 我的记录
 ```
 
@@ -74,11 +75,20 @@ civil-exam-platform/
 - **数据隔离**：`attempts` / `favorites` / `progress` 全部按 `user_id` 隔离，错题与收藏天然与用户绑定；题库全局共享。
 - **旧库升级**：上线前无 `user_id` 的旧表自动 `ALTER` 补列，存量数据归属内部默认用户 `local`（不可登录，仅承接旧数据），迁移幂等。
 
+## 多端适配（PC / 平板 / 手机）
+
+纯 CSS 响应式实现（`packages/web/src/styles.css` 末尾），无 JS 断点判断，缩放窗口即时生效：
+
+- **PC（>1024px）**：宽屏网格、多列试卷卡片、顶栏导航一行排开。
+- **平板（≤1024px）**：压缩留白与卡片网格降为两列，其余布局不变。
+- **手机（≤640px）**：顶栏导航改为横向滑动（不换行堆叠）；试卷卡片单列；筛选控件两列自适应；答题页**底部悬浮交卷条**（单手够得着，含刘海屏安全区 `env(safe-area-inset-bottom)`）；成绩/弹窗/登录卡片接近全宽；触控目标加大（按钮、退出、主题切换）；表格横向滚动不撑破布局。
+- 尊重系统"减少动态效果"偏好（`prefers-reduced-motion`）。
+
 ## 快速开始
 
 ```bash
 pnpm install          # 安装依赖
-pnpm dev              # 同时启动 API(3100) 与前端(5173)
+pnpm dev              # 同时启动 API(3106) 与前端(5173)
 ```
 
 打开 http://localhost:5173 即可使用。首次启动会自动把内置示例题写入 SQLite（`packages/server/data/civil-exam.db`）。
@@ -92,9 +102,30 @@ pnpm test             # vitest
 pnpm start            # 生产模式运行 API（node dist/index.js）
 ```
 
+### AI 智能分析（可选）
+
+错题本页的"✨ AI 智能分析"调用 OpenAI 兼容的大模型（默认 DeepSeek），按错题类型与内容给出薄弱点诊断、学习方向与 7 天专项训练计划。未配置时端点返回 503，前端提示设置密钥，不影响其他功能。
+
+**推荐：`.env` 文件**（复制模板后填密钥，`pnpm dev` / `pnpm start` 自动加载；已 gitignore，不会提交）：
+
+```bash
+cp packages/server/.env.example packages/server/.env
+# 编辑 packages/server/.env，填入 LLM_API_KEY=sk-xxx
+```
+
+**或：环境变量**（优先级高于 .env；Windows PowerShell 写法）：
+
+```powershell
+$env:LLM_API_KEY="sk-xxx"; pnpm dev     # PowerShell
+set LLM_API_KEY=sk-xxx && pnpm dev       # cmd
+LLM_API_KEY=sk-xxx pnpm dev              # bash / Git Bash
+```
+
+可选变量（写进 .env 或环境变量均可）：`LLM_BASE_URL`（默认 `https://api.deepseek.com/v1`，可换任何 OpenAI 兼容接口）、`LLM_MODEL`（默认 `deepseek-chat`，DeepSeek 推理模型可改 `deepseek-reasoner`）。
+
 ### 测试
 
-四层测试，共 62 个用例（`pnpm test` 一键运行，vitest 按 shared/server/web 三个 project 组织）：
+四层测试，共 86 个用例（`pnpm test` 一键运行，vitest 按 shared/server/web 三个 project 组织）：
 
 | 层级 | 文件 | 覆盖 |
 | --- | --- | --- |
@@ -161,6 +192,7 @@ pnpm import -- data/extra-papers.json
 | GET | `/api/modules` | 省市、模块、题型聚合 |
 | POST | `/api/attempts` | 提交作答并自动批改 |
 | GET | `/api/attempts` | 作答记录 |
+| POST | `/api/ai/wrong-analysis` | AI 智能分析错题（薄弱点诊断 + 学习方向 + 专项训练计划，需登录） |
 
 ## 开源协议
 

@@ -1,8 +1,9 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
-import type { Question } from '@cep/shared';
+import type { Question, WrongAnalysis, WrongEntry } from '@cep/shared';
 import type { Store } from './store.js';
 import { grade } from './grading.js';
 import { getSeedDataset, listSeedPapers } from './seed-data.js';
+import { AiNotConfiguredError, analyzeWrongs } from './ai.js';
 import {
   clearCookie,
   hashPasswordOnce,
@@ -16,7 +17,7 @@ import {
  * API 路由：
  * - 免登录（题库浏览）：GET /api/health /papers /papers/:id /questions /modules /papers/random
  * - 登录/注册：POST /api/auth/register /login /logout；GET /api/auth/me
- * - 需登录（按用户隔离）：POST /api/attempts /papers/random/wrong；GET /api/attempts /wrongs /favorites /stats /progress；
+ * - 需登录（按用户隔离）：POST /api/attempts /papers/random/wrong /ai/wrong-analysis；GET /api/attempts /wrongs /favorites /stats /progress；
  *   POST /api/favorites /levels/complete；DELETE /api/favorites/:questionId
  */
 
@@ -276,6 +277,40 @@ function validateCredentials(body: unknown): { username: string; password: strin
       Math.max(1, Number(q.page ?? 1)),
       Math.min(50, Math.max(1, Number(q.pageSize ?? 10))),
     ));
+  });
+
+  // ---- AI 智能分析错题（需登录；按错题总数缓存，避免重复消耗 token） ----
+  const aiCache = new Map<string, { total: number; data: WrongAnalysis }>();
+  app.post('/api/ai/wrong-analysis', auth, async (c) => {
+    const userId = c.get('user').id;
+    const all: WrongEntry[] = [];
+    for (let page = 1; all.length < 100; page++) {
+      const r = await store.listWrongs(userId, page, 50);
+      all.push(...r.items);
+      if (r.items.length < 50 || all.length >= r.total) break;
+    }
+    if (all.length === 0) return c.json({ error: '错题本为空，先去刷题积累错题再分析' }, 404);
+    const cached = aiCache.get(userId);
+    if (cached && cached.total === all.length) return c.json(cached.data);
+    const modules: Record<string, number> = {};
+    for (const w of all) modules[w.question.module] = (modules[w.question.module] ?? 0) + 1;
+    try {
+      const data = await analyzeWrongs({
+        modules,
+        total: all.length,
+        samples: all.slice(0, 12).map((w) => ({
+          stem: w.question.stem,
+          options: w.question.options,
+          answer: w.question.answer,
+          module: w.question.module,
+        })),
+      });
+      aiCache.set(userId, { total: all.length, data });
+      return c.json(data);
+    } catch (err) {
+      if (err instanceof AiNotConfiguredError) return c.json({ error: err.message }, 503);
+      throw err;
+    }
   });
 
   // ---- 收藏夹（仅本人） ----

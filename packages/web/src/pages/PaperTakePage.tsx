@@ -111,7 +111,7 @@ export default function PaperTakePage() {
 
   return (
     <>
-      <div className="row-between">
+      <div className="row-between take-header">
         <div>
           <h1 className="page-title">{paper.title ?? paper.id}</h1>
           <p className="page-sub" style={{ marginBottom: 0 }}>
@@ -184,10 +184,11 @@ export default function PaperTakePage() {
         );
       })}
 
-      <div style={{ textAlign: 'center', marginTop: 20 }}>
-        <button className="btn lg" onClick={submit} disabled={submitting}>
+      {/* 底部操作条：手机端悬浮固定（单手够得着），PC 端正常流式居中 */}
+      <div className="take-actions" style={{ marginTop: 20 }}>
+        <button className="btn" onClick={submit} disabled={submitting}>
           {submitting ? '批改中…' : '交卷并批改'}
-        </button>{' '}
+        </button>
         <button className="btn secondary" onClick={() => navigate('/')}>
           返回试卷中心
         </button>

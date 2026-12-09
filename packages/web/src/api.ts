@@ -6,6 +6,7 @@ import type {
   PaperMeta,
   Question,
   Stats,
+  WrongAnalysis,
   WrongEntry,
 } from '@cep/shared';
 
@@ -113,6 +114,10 @@ export const api = {
 
   listWrongs: (page = 1, pageSize = 10) =>
     request<{ items: WrongEntry[]; total: number }>(`/wrongs?page=${page}&pageSize=${pageSize}`),
+
+  /** AI 智能分析错题（不足点 + 学习方向 + 专项训练计划） */
+  analyzeWrongs: () =>
+    request<WrongAnalysis>('/ai/wrong-analysis', { method: 'POST' }),
 
   listFavorites: () => request<{ items: Question[] }>('/favorites'),
 

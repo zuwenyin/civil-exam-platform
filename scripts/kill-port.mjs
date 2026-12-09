@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-const PORT = Number(process.env.PORT ?? 3100);
+const PORT = Number(process.env.PORT ?? 3106);
 const SELF = new Set([process.pid, process.ppid]);
 
 function run(cmd, args) {

@@ -414,6 +414,36 @@ describe('作答记录 / 错题 / 收藏 / 统计（需登录）', () => {
     expect(wrongs.items[0].wrongCount).toBe(1);
   });
 
+  it('POST /api/ai/wrong-analysis：错题为空 404；未配置 LLM 503', async () => {
+    const { app } = await freshApp();
+    const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    const cookie = await registerUser(app);
+
+    // 无错题：提示先刷题
+    const empty = await authed(app, cookie, '/api/ai/wrong-analysis', { method: 'POST' });
+    expect(empty.status).toBe(404);
+
+    // 制造错题
+    await authed(app, cookie, '/api/attempts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['B'] }, durationSec: 10 }),
+    });
+
+    // 未配置 LLM_API_KEY：503 且提示明确
+    const prevKey = process.env.LLM_API_KEY;
+    delete process.env.LLM_API_KEY;
+    try {
+      const noKey = await authed(app, cookie, '/api/ai/wrong-analysis', { method: 'POST' });
+      expect(noKey.status).toBe(503);
+      const body = await noKey.json() as { error: string };
+      expect(body.error).toContain('LLM_API_KEY');
+    } finally {
+      if (prevKey !== undefined) process.env.LLM_API_KEY = prevKey;
+    }
+  });
+
   it('收藏：POST 去重、GET 返回题目、DELETE 按路径参数删除', async () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;

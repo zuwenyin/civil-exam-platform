@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { createStore } from './store.js';
 import { createRoutes, seedIfEmpty } from './routes.js';
 
-const PORT = Number(process.env.PORT ?? 3100);
+const PORT = Number(process.env.PORT ?? 3106);
 // 测试/e2e 可用 CEP_DATA_DIR 指向临时数据目录，避免污染真实数据
 const DATA_DIR = process.env.CEP_DATA_DIR ? resolve(process.env.CEP_DATA_DIR) : undefined;
 

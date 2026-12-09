@@ -94,7 +94,7 @@ export default function PapersPage() {
             placeholder="搜索试卷关键词，如 国考 / 副省级 / 选调"
             value={filters.keyword}
             onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
-            style={{ flex: 1, minWidth: 200 }}
+            style={{ flex: 1 }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') applyFilters();
             }}
