@@ -106,23 +106,57 @@ describe('试卷与题库查询', () => {
   });
 });
 
-describe('收藏夹', () => {
-  it('重复收藏去重；按收藏时间倒序；删除后为空', async () => {
+describe('用户与会话', () => {
+  it('注册：用户可查询；用户名重复被拒绝', async () => {
     const store = await freshStore();
-    await store.addFavorite('q-a');
-    await store.addFavorite('q-b');
-    await store.addFavorite('q-a'); // 重复
-    let favs = await store.listFavorites();
-    expect(favs.questionIds).toEqual(['q-b', 'q-a']);
-    await store.removeFavorite('q-a');
-    favs = await store.listFavorites();
-    expect(favs.questionIds).toEqual(['q-b']);
-    await store.removeFavorite('q-b');
-    expect((await store.listFavorites()).questionIds).toEqual([]);
+    const u1 = (await store.createUser('alice', 'pw-hash-1', 'salt-1'))!;
+    expect(u1.username).toBe('alice');
+    const again = await store.createUser('alice', 'pw-hash-2', 'salt-2');
+    expect(again).toBeNull();
+    expect((await store.getUserByUsername('alice'))?.id).toBe(u1.id);
+    expect(await store.getUserById('nope')).toBeNull();
+  });
+
+  it('会话：创建后可查、删除后失效、过期会话惰性删除', async () => {
+    const store = await freshStore();
+    const u = (await store.createUser('bob', 'pw', 'salt'))!;
+    const s1 = await store.createSession(u.id);
+    expect(s1.token).toBeTruthy();
+    expect((await store.getSession(s1.token))?.userId).toBe(u.id);
+    await store.deleteSession(s1.token);
+    expect(await store.getSession(s1.token)).toBeNull();
+
+    // 过期会话：手动把 expires_at 改到过去
+    const s2 = await store.createSession(u.id);
+    await store.db
+      .prepare('UPDATE sessions SET expires_at = datetime(\'now\', \'-1 hour\') WHERE token = ?')
+      .run(s2.token);
+    expect(await store.getSession(s2.token)).toBeNull();
   });
 });
 
-describe('错题本（自动归集）', () => {
+describe('收藏夹（按用户隔离）', () => {
+  it('不同用户收藏互不可见；同一用户去重且按时间倒序', async () => {
+    const store = await freshStore();
+    await store.addFavorite('q-a', 'u1');
+    await store.addFavorite('q-b', 'u1');
+    await store.addFavorite('q-a', 'u1'); // 重复
+    await store.addFavorite('q-c', 'u2');
+
+    const fav1 = await store.listFavorites('u1');
+    expect(fav1.questionIds).toEqual(['q-b', 'q-a']);
+    const fav2 = await store.listFavorites('u2');
+    expect(fav2.questionIds).toEqual(['q-c']);
+    expect((await store.listFavorites('u3')).questionIds).toEqual([]);
+
+    // u2 删除不影响 u1
+    await store.removeFavorite('q-c', 'u2');
+    expect((await store.listFavorites('u2')).questionIds).toEqual([]);
+    expect((await store.listFavorites('u1')).questionIds).toEqual(['q-b', 'q-a']);
+  });
+});
+
+describe('错题本（自动归集，按用户隔离）', () => {
   function attempt(id: string, details: Attempt['details']): Attempt {
     return {
       id,
@@ -143,16 +177,18 @@ describe('错题本（自动归集）', () => {
     const store = await freshStore();
     await store.saveAttempt(attempt('a1', [
       { questionId: 'q1', selected: ['B'], correct: false, answer: ['A'], stem: 's1', options: [], explanation: '', module: '常识判断' },
-    ]));
+    ]), 'u1');
     await store.saveAttempt(attempt('a2', [
       { questionId: 'q1', selected: ['C'], correct: false, answer: ['A'], stem: 's1', options: [], explanation: '', module: '常识判断' },
       { questionId: 'q2', selected: ['A'], correct: true, answer: ['A'], stem: 's2', options: [], explanation: '', module: '言语理解' },
-    ]));
-    const { items, total } = await store.listWrongs(1, 50);
+    ]), 'u1');
+    const { items, total } = await store.listWrongs('u1', 1, 50);
     expect(total).toBe(1);
     expect(items[0].wrongCount).toBe(2);
     expect(items[0].question.id).toBe('q1');
     expect(items[0].paperTitle).toBe('国考-2025');
+    // u2 看不到 u1 的错题
+    expect((await store.listWrongs('u2', 1, 50)).total).toBe(0);
   });
 
   it('分页：第一页与第二页拼接等于全量', async () => {
@@ -167,9 +203,9 @@ describe('错题本（自动归集）', () => {
       explanation: '',
       module: '常识判断',
     }));
-    await store.saveAttempt(attempt('a1', details));
-    const p1 = await store.listWrongs(1, 3);
-    const p2 = await store.listWrongs(2, 3);
+    await store.saveAttempt(attempt('a1', details), 'u1');
+    const p1 = await store.listWrongs('u1', 1, 3);
+    const p2 = await store.listWrongs('u1', 2, 3);
     expect(p1.total).toBe(5);
     expect(p1.items).toHaveLength(3);
     expect(p2.items).toHaveLength(2);
@@ -177,7 +213,7 @@ describe('错题本（自动归集）', () => {
   });
 });
 
-describe('模块统计', () => {
+describe('模块统计（按用户隔离）', () => {
   it('汇总作答数/正确数/正确率/试卷数/错题数，模块按正确率升序', async () => {
     const store = await freshStore();
     await store.saveAttempt({
@@ -188,8 +224,8 @@ describe('模块统计', () => {
         { questionId: 'q1', selected: ['A'], correct: true, answer: ['A'], stem: '', options: [], explanation: '', module: '常识判断' },
         { questionId: 'q2', selected: ['A'], correct: false, answer: ['B'], stem: '', options: [], explanation: '', module: '言语理解' },
       ],
-    });
-    const stats = await store.getStats();
+    }, 'u1');
+    const stats = await store.getStats('u1');
     expect(stats.answered).toBe(2);
     expect(stats.correct).toBe(1);
     expect(stats.rate).toBe(50);
@@ -197,6 +233,8 @@ describe('模块统计', () => {
     expect(stats.wrongs).toBe(1);
     expect(stats.modules[0]).toEqual({ module: '言语理解', answered: 1, correct: 0, rate: 0 });
     expect(stats.modules[1].module).toBe('常识判断');
+    // u2 统计为空
+    expect((await store.getStats('u2')).answered).toBe(0);
   });
 });
 
@@ -228,10 +266,10 @@ describe('智能组卷（确定性随机）', () => {
   });
 });
 
-describe('闯关进度', () => {
+describe('闯关进度（按用户隔离）', () => {
   it('初始状态：仅第 1 关解锁，共 1008 关', async () => {
     const store = await freshStore();
-    const levels = await store.getLevelProgress();
+    const levels = await store.getLevelProgress('u1');
     expect(levels).toHaveLength(1008);
     expect(levels[0].unlocked).toBe(true);
     expect(levels[1].unlocked).toBe(false);
@@ -242,23 +280,23 @@ describe('闯关进度', () => {
 
   it('通过当前关解锁下一关；未通过不解锁', async () => {
     const store = await freshStore();
-    const first = await store.completeLevel('0', 7, 10);
+    const first = await store.completeLevel('u1', '0', 7, 10);
     expect(first.passed).toBe(true);
     expect(first.unlocked).toBe(1);
-    const levels = await store.getLevelProgress();
+    const levels = await store.getLevelProgress('u1');
     expect(levels[1].unlocked).toBe(true);
     expect(levels[2].unlocked).toBe(false);
 
-    const fail = await store.completeLevel('1', 5, 10);
+    const fail = await store.completeLevel('u1', '1', 5, 10);
     expect(fail.passed).toBe(false);
     expect(fail.unlocked).toBe(1); // 未解锁第 2 关
   });
 
   it('bestCorrect 取历史最高；重复通过不降级', async () => {
     const store = await freshStore();
-    await store.completeLevel('0', 6, 10);
-    await store.completeLevel('0', 9, 10);
-    const levels = await store.getLevelProgress();
+    await store.completeLevel('u1', '0', 6, 10);
+    await store.completeLevel('u1', '0', 9, 10);
+    const levels = await store.getLevelProgress('u1');
     expect(levels[0].bestCorrect).toBe(9);
     expect(levels[0].passed).toBe(true);
   });
@@ -267,23 +305,31 @@ describe('闯关进度', () => {
     const store = await freshStore();
     // 先把进度推进到第 112 关
     for (let i = 0; i < 111; i++) {
-      const r = await store.completeLevel(String(i), 10, 10);
+      const r = await store.completeLevel('u1', String(i), 10, 10);
       expect(r.unlocked).toBe(i + 1);
     }
-    const last = await store.completeLevel('111', 12, 15);
+    const last = await store.completeLevel('u1', '111', 12, 15);
     expect(last.passed).toBe(true);
     expect(last.newRankLabel).toBe('科员');
     expect(last.unlocked).toBe(112);
-    const levels = await store.getLevelProgress();
+    const levels = await store.getLevelProgress('u1');
     expect(levels[112].unlocked).toBe(true);
     expect(levels[112].rankLabel).toBe('科员');
   });
 
   it('非法关卡 key：passed=false，不动进度', async () => {
     const store = await freshStore();
-    const r = await store.completeLevel('99999', 10, 10);
+    const r = await store.completeLevel('u1', '99999', 10, 10);
     expect(r.passed).toBe(false);
     expect(r.unlocked).toBe(0);
+  });
+
+  it('两个用户进度互不干扰', async () => {
+    const store = await freshStore();
+    await store.completeLevel('u1', '0', 10, 10);
+    const u2levels = await store.getLevelProgress('u2');
+    expect(u2levels[1].unlocked).toBe(false); // u2 仍是初始状态
+    expect((await store.getLevelProgress('u1'))[1].unlocked).toBe(true);
   });
 });
 

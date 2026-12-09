@@ -10,9 +10,10 @@
  * - JSON 列：options_json/answers_json/details_json 存 JSON 文本，读取端统一 JSON.parse
  *
  * 约束：所有语句只用标准 SELECT/INSERT/DELETE + 上述方言差异，不使用 SQLite 专有函数。
+ * 用户隔离：attempts/favorites/progress 的所有语句均带 user_id 条件（占位符按顺序：user_id 在前）。
  */
 
-// ---- questions ----
+// ---- questions（全局题库） ----
 export const Q_ALL_COLUMNS = `
   id, paper_id, paper_title, province, year, subject, module, type,
   material_id, stem, options_json, answer_json, explanation, points`;
@@ -48,28 +49,40 @@ export const Q_LIST_QUESTIONS_POOL = `
 
 export const Q_DELETE_UNREFERENCED_MATERIALS = `DELETE FROM materials WHERE id NOT IN (SELECT material_id FROM questions WHERE material_id IS NOT NULL)`;
 
-// ---- materials ----
+// ---- materials（全局） ----
 export const Q_INSERT_MATERIAL = `INSERT OR REPLACE INTO materials (id, title, text) VALUES (?, ?, ?)`;
 
-// ---- attempts ----
+// ---- attempts（按 user_id 隔离） ----
 export const A_INSERT = `
-  INSERT OR REPLACE INTO attempts (id, paper_id, paper_title, answers_json, score, total_score,
+  INSERT OR REPLACE INTO attempts (id, user_id, paper_id, paper_title, answers_json, score, total_score,
     correct_count, total_count, duration_sec, created_at, details_json)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 export const A_LIST = `
   SELECT id, paper_id, paper_title, answers_json, score, total_score, correct_count,
     total_count, duration_sec, created_at, details_json
-  FROM attempts ORDER BY created_at DESC, id DESC`;
+  FROM attempts WHERE user_id = ? ORDER BY created_at DESC, id DESC`;
 
-// ---- favorites ----
-export const F_LIST = `SELECT question_id FROM favorites ORDER BY added_at DESC, question_id`;
-export const F_INSERT = `INSERT OR IGNORE INTO favorites (question_id, added_at) VALUES (?, ?)`;
-export const F_DELETE = `DELETE FROM favorites WHERE question_id = ?`;
+// ---- favorites（按 user_id 隔离） ----
+export const F_LIST = `SELECT question_id FROM favorites WHERE user_id = ? ORDER BY added_at DESC, question_id`;
+export const F_INSERT = `INSERT OR IGNORE INTO favorites (user_id, question_id, added_at) VALUES (?, ?, ?)`;
+export const F_DELETE = `DELETE FROM favorites WHERE user_id = ? AND question_id = ?`;
 
-// ---- progress / meta ----
-export const P_LIST = `SELECT level_key, passed, best_correct FROM progress`;
-export const P_GET = `SELECT passed, best_correct FROM progress WHERE level_key = ?`;
-export const P_UPSERT = `INSERT OR REPLACE INTO progress (level_key, passed, best_correct, updated_at) VALUES (?, ?, ?, ?)`;
+// ---- progress / meta（按 user_id 隔离；meta 为全局键值表，unlocked 键带用户前缀） ----
+export const P_LIST = `SELECT level_key, passed, best_correct FROM progress WHERE user_id = ?`;
+export const P_GET = `SELECT passed, best_correct FROM progress WHERE user_id = ? AND level_key = ?`;
+export const P_UPSERT = `INSERT OR REPLACE INTO progress (user_id, level_key, passed, best_correct, updated_at) VALUES (?, ?, ?, ?, ?)`;
 export const M_GET = `SELECT value FROM meta WHERE key = ?`;
 export const M_SET = `INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`;
+
+// ---- users / sessions ----
+export const U_INSERT = `
+  INSERT INTO users (id, username, password_hash, salt, created_at)
+  VALUES (?, ?, ?, ?, ?)`;
+export const U_GET_BY_USERNAME = `SELECT id, username, password_hash, salt, created_at FROM users WHERE username = ?`;
+export const U_GET_BY_ID = `SELECT id, username, created_at FROM users WHERE id = ?`;
+export const S_INSERT = `
+  INSERT INTO sessions (token, user_id, expires_at, created_at)
+  VALUES (?, ?, ?, ?)`;
+export const S_GET = `SELECT user_id, expires_at FROM sessions WHERE token = ?`;
+export const S_DELETE = `DELETE FROM sessions WHERE token = ?`;

@@ -26,7 +26,8 @@ civil-exam-platform/
     ├── shared/             # 前后端共享领域类型（纯类型包）
     ├── server/             # API 服务（端口 3100）
     │   ├── src/index.ts        # 启动入口
-    │   ├── src/routes.ts       # 路由
+    │   ├── src/auth.ts         # 密码 scrypt 哈希 + 会话 Cookie 常量
+    │   ├── src/routes.ts       # 路由（免登录题库 + 需登录个人端点）
     │   ├── src/store.ts        # SQLite 存储（Store 接口 + 旧 JSON 自动迁移）
     │   ├── src/db/schema.ts     # 建表语句（换库时替换方言）
     │   ├── src/db/queries.ts    # 全部 SQL 集中处（迁移 MySQL/PG 的唯一改动面）
@@ -54,6 +55,14 @@ civil-exam-platform/
   1. 路由层只依赖 `Store` 接口（`store.ts`），新增 `MysqlStore` / `PgStore` 实现同接口即可，路由零改动；
   2. 全部 SQL 集中在 `src/db/queries.ts`，建表语句在 `src/db/schema.ts`，换库只改这两个文件（占位符 `?`→`$n`、UPSERT 语法、`rowid`→显式自增列，详见 queries.ts 头部清单）；
   3. JSON 列（`options_json` / `answers_json` / `details_json`）为 TEXT + `JSON.parse`，三种库通用。
+
+## 用户登录与数据隔离
+
+- **注册/登录**：`POST /api/auth/register`、`POST /api/auth/login`（用户名 2-32 位、密码 ≥6 位）；密码 scrypt 加盐哈希（`node:crypto`），不存明文。
+- **会话**：登录下发 `HttpOnly` Cookie（`cep_token`，SameSite=Lax，30 天有效）；服务端 `sessions` 表校验，退出即删。
+- **免登录**：题库浏览（试卷/题目/模块/组卷）无需登录；作答、错题本、收藏夹、统计、闯关进度均需登录。
+- **数据隔离**：`attempts` / `favorites` / `progress` 全部按 `user_id` 隔离，错题与收藏天然与用户绑定；题库全局共享。
+- **旧库升级**：上线前无 `user_id` 的旧表自动 `ALTER` 补列，存量数据归属内部默认用户 `local`（不可登录，仅承接旧数据），迁移幂等。
 
 ## 快速开始
 

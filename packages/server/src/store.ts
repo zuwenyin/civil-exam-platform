@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   Attempt,
@@ -15,19 +16,25 @@ import type {
   WrongEntry,
 } from '@cep/shared';
 import { LEVELS_PER_RANK, RANKS, levelConfig, levelTitle } from '@cep/shared';
-import { ensureSchema } from './db/schema.js';
+import { ensureSchema, migrateToUserScoped } from './db/schema.js';
 import * as q from './db/queries.js';
+import { newToken, SESSION_DAYS } from './auth.js';
 
 /**
  * SQLite 存储（node:sqlite 内置模块，Node >= 22.5）。
  * - 换 MySQL/PostgreSQL：实现 Store 接口的另一个类即可，路由层零改动；SQL 集中在 db/queries.ts。
  * - 首次打开时自动把旧版 questions.json / materials.json / attempts.json /
- *   favorites.json / progress.json 一次性导入 SQLite，并把原文件移入 data/legacy/。
+ *   favorites.json / progress.json 一次性导入 SQLite（归属默认用户 local），
+ *   并把原文件移入 data/legacy/。
+ * - 用户体系：作答/收藏/闯关进度按 user_id 隔离；题库全局共享。
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = join(here, '..', 'data');
 const DB_FILE = join(DATA_DIR, 'civil-exam.db');
+
+/** 登录前的存量数据归属的默认用户（不可登录，仅内部归属） */
+export const DEFAULT_USER_ID = 'local';
 
 export interface QuestionFilter {
   province?: string;
@@ -49,30 +56,58 @@ export interface PaperFilter {
   pageSize?: number;
 }
 
+/** 注册新用户（路由层负责校验与哈希） */
+export interface NewUser {
+  id: string;
+  username: string;
+  createdAt: string;
+}
+
+/** 会话（token 有效） */
+export interface SessionInfo {
+  token: string;
+  userId: string;
+  expiresAt: string;
+}
+
 export interface Store {
+  /** 底层 SQLite 连接（迁移/维护用；业务代码请走下面的方法） */
+  readonly db: DatabaseSync;
+
+  // ---- 题库（全局共享，免登录可读） ----
   listPapers(filter?: PaperFilter): Promise<{ items: PaperMeta[]; total: number }>;
   getPaper(paperId: string): Promise<PaperDetail | null>;
   listQuestions(filter: QuestionFilter): Promise<{ items: Question[]; total: number }>;
-  saveAttempt(attempt: Attempt): Promise<void>;
-  listAttempts(): Promise<Attempt[]>;
   /** 写入/覆盖某份试卷的题目与材料（种子与导入共用） */
   writeSeed(paperId: string, questions: Question[], materials: MaterialRef[]): Promise<void>;
   /** 追加模式：保留该试卷已有题目，仅写入新增题目 */
   writeSeedMerge(paperId: string, questions: Question[], materials: MaterialRef[]): Promise<void>;
-  /** 收藏夹：题目 id 列表（按收藏时间倒序） */
-  listFavorites(): Promise<{ questionIds: string[] }>;
-  addFavorite(questionId: string): Promise<void>;
-  removeFavorite(questionId: string): Promise<void>;
-  /** 错题本：从作答记录自动归集（每题只保留最近一次错误） */
-  listWrongs(page: number, pageSize: number): Promise<{ items: WrongEntry[]; total: number }>;
-  /** 模块统计：弱项诊断 */
-  getStats(): Promise<Stats>;
   /** 智能组卷：按模块确定性抽题（seed 决定题目组合，交卷后按 seed 还原批改） */
   composeRandomPaper(seed: string, modules: string[], count: number): Promise<PaperDetail | null>;
+
+  // ---- 用户鉴权 ----
+  createUser(username: string, passwordHash: string, salt: string): Promise<NewUser | null>;
+  getUserByUsername(username: string): Promise<{ id: string; passwordHash: string; salt: string } | null>;
+  getUserById(id: string): Promise<NewUser | null>;
+  createSession(userId: string): Promise<SessionInfo>;
+  getSession(token: string): Promise<SessionInfo | null>;
+  deleteSession(token: string): Promise<void>;
+
+  // ---- 作答与个人数据（按 user_id 隔离） ----
+  saveAttempt(attempt: Attempt, userId: string): Promise<void>;
+  listAttempts(userId: string): Promise<Attempt[]>;
+  /** 收藏夹：题目 id 列表（按收藏时间倒序） */
+  listFavorites(userId: string): Promise<{ questionIds: string[] }>;
+  addFavorite(questionId: string, userId: string): Promise<void>;
+  removeFavorite(questionId: string, userId: string): Promise<void>;
+  /** 错题本：从作答记录自动归集（每题只保留最近一次错误） */
+  listWrongs(userId: string, page: number, pageSize: number): Promise<{ items: WrongEntry[]; total: number }>;
+  /** 模块统计：弱项诊断 */
+  getStats(userId: string): Promise<Stats>;
   /** 闯关进度：全部关卡状态 */
-  getLevelProgress(): Promise<LevelStatus[]>;
+  getLevelProgress(userId: string): Promise<LevelStatus[]>;
   /** 记录某关成绩并解锁下一关 */
-  completeLevel(key: LevelKey, correct: number, total: number): Promise<{ passed: boolean; unlocked: number; newRankLabel: string | null }>;
+  completeLevel(userId: string, key: LevelKey, correct: number, total: number): Promise<{ passed: boolean; unlocked: number; newRankLabel: string | null }>;
 }
 
 type QuestionRow = {
@@ -160,7 +195,7 @@ function toQuestionRow(ques: Question) {
   };
 }
 
-/** 旧版 JSON 数据一次性导入 SQLite；完成后原文件移入 <dataDir>/legacy/。 */
+/** 旧版 JSON 数据一次性导入 SQLite（归属默认用户 local）；完成后原文件移入 <dataDir>/legacy/。 */
 function migrateLegacyJsonIfNeeded(dataDir: string, db: DatabaseSync): void {
   const flag = db.prepare(q.M_GET).get('legacy_imported') as { value: string } | undefined;
   if (flag?.value === '1') return;
@@ -196,18 +231,18 @@ function migrateLegacyJsonIfNeeded(dataDir: string, db: DatabaseSync): void {
       const insA = db.prepare(q.A_INSERT);
       for (const a of attempts) {
         insA.run(
-          a.id, a.paperId, a.paperTitle, JSON.stringify(a.answers), a.score, a.totalScore,
+          a.id, DEFAULT_USER_ID, a.paperId, a.paperTitle, JSON.stringify(a.answers), a.score, a.totalScore,
           a.correctCount, a.totalCount, a.durationSec, a.createdAt, JSON.stringify(a.details),
         );
       }
       const insF = db.prepare(q.F_INSERT);
-      for (const f of favorites) insF.run(f.questionId, f.addedAt);
+      for (const f of favorites) insF.run(DEFAULT_USER_ID, f.questionId, f.addedAt);
 
       const insP = db.prepare(q.P_UPSERT);
       for (const [key, rec] of Object.entries(progress.levels ?? {})) {
-        insP.run(key, rec.passed ? 1 : 0, rec.bestCorrect ?? null, new Date().toISOString());
+        insP.run(DEFAULT_USER_ID, key, rec.passed ? 1 : 0, rec.bestCorrect ?? null, new Date().toISOString());
       }
-      db.prepare(q.M_SET).run('unlocked', String(progress.unlocked ?? 0));
+      db.prepare(q.M_SET).run('unlocked:local', String(progress.unlocked ?? 0));
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -244,6 +279,7 @@ export function createStore(dataDir = DATA_DIR): Store {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   ensureSchema(db);
+  migrateToUserScoped(db);
   migrateLegacyJsonIfNeeded(dataDir, db);
   /** mulberry32：确定性伪随机（同 seed 同序列，交卷后可按 seed 还原同一份卷） */
   function mulberry32(seedStr: string) {
@@ -269,7 +305,13 @@ export function createStore(dataDir = DATA_DIR): Store {
     return map;
   };
 
+  /** 用户已解锁到第几关（meta 键 unlocked:<userId>） */
+  const userUnlocked = (userId: string): number =>
+    Number((db.prepare(q.M_GET).get(`unlocked:${userId}`) as { value: string } | undefined)?.value ?? 0);
+
   const store: Store = {
+    db,
+    // ---- 题库（全局） ----
     async listPapers(filter) {
       const rows = db.prepare(q.Q_LIST_PAPERS).all() as {
         paper_id: string; title: string | null; province: string; year: number;
@@ -361,9 +403,58 @@ export function createStore(dataDir = DATA_DIR): Store {
       return { items: rows.map(rowToQuestion), total };
     },
 
-    async saveAttempt(attempt) {
+    // ---- 用户鉴权 ----
+    async createUser(username, passwordHash, salt) {
+      const id = randomUUID();
+      try {
+        db.prepare(q.U_INSERT).run(id, username, passwordHash, salt, new Date().toISOString());
+      } catch {
+        return null; // 用户名重复（路由层已预检，这里兜底）
+      }
+      return { id, username, createdAt: new Date().toISOString() };
+    },
+
+    async getUserByUsername(username) {
+      const row = db.prepare(q.U_GET_BY_USERNAME).get(username) as
+        | { id: string; password_hash: string; salt: string }
+        | undefined;
+      if (!row) return null;
+      return { id: row.id, passwordHash: row.password_hash, salt: row.salt };
+    },
+
+    async getUserById(id) {
+      const row = db.prepare(q.U_GET_BY_ID).get(id) as { id: string; username: string; created_at: string } | undefined;
+      if (!row) return null;
+      return { id: row.id, username: row.username, createdAt: row.created_at };
+    },
+
+    async createSession(userId) {
+      const token = newToken();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+      db.prepare(q.S_INSERT).run(token, userId, expiresAt, now.toISOString());
+      return { token, userId, expiresAt };
+    },
+
+    async getSession(token) {
+      const row = db.prepare(q.S_GET).get(token) as { user_id: string; expires_at: string } | undefined;
+      if (!row) return null;
+      if (row.expires_at <= new Date().toISOString()) {
+        await store.deleteSession(token);
+        return null;
+      }
+      return { token, userId: row.user_id, expiresAt: row.expires_at };
+    },
+
+    async deleteSession(token) {
+      db.prepare(q.S_DELETE).run(token);
+    },
+
+    // ---- 作答与个人数据 ----
+    async saveAttempt(attempt, userId) {
       db.prepare(q.A_INSERT).run(
         attempt.id,
+        userId,
         attempt.paperId,
         attempt.paperTitle,
         JSON.stringify(attempt.answers),
@@ -377,8 +468,8 @@ export function createStore(dataDir = DATA_DIR): Store {
       );
     },
 
-    async listAttempts() {
-      const rows = db.prepare(q.A_LIST).all() as AttemptRow[];
+    async listAttempts(userId) {
+      const rows = db.prepare(q.A_LIST).all(userId) as AttemptRow[];
       return rows.map(rowToAttempt);
     },
 
@@ -427,21 +518,21 @@ export function createStore(dataDir = DATA_DIR): Store {
       }
     },
 
-    async listFavorites() {
-      const rows = db.prepare(q.F_LIST).all() as { question_id: string }[];
+    async listFavorites(userId) {
+      const rows = db.prepare(q.F_LIST).all(userId) as { question_id: string }[];
       return { questionIds: rows.map((r) => r.question_id) };
     },
 
-    async addFavorite(questionId) {
-      db.prepare(q.F_INSERT).run(questionId, new Date().toISOString());
+    async addFavorite(questionId, userId) {
+      db.prepare(q.F_INSERT).run(userId, questionId, new Date().toISOString());
     },
 
-    async removeFavorite(questionId) {
-      db.prepare(q.F_DELETE).run(questionId);
+    async removeFavorite(questionId, userId) {
+      db.prepare(q.F_DELETE).run(userId, questionId);
     },
 
-    async listWrongs(page, pageSize) {
-      const attempts = await this.listAttempts();
+    async listWrongs(userId, page, pageSize) {
+      const attempts = await store.listAttempts(userId);
       const byQuestion = new Map<string, WrongEntry>();
       for (const attempt of attempts) {
         for (const d of attempt.details) {
@@ -476,8 +567,8 @@ export function createStore(dataDir = DATA_DIR): Store {
       return { items: items.slice(start, start + pageSize), total: items.length };
     },
 
-    async getStats() {
-      const attempts = await this.listAttempts();
+    async getStats(userId) {
+      const attempts = await store.listAttempts(userId);
       const modules = new Map<string, { answered: number; correct: number }>();
       let answered = 0;
       let correct = 0;
@@ -537,12 +628,10 @@ export function createStore(dataDir = DATA_DIR): Store {
       };
     },
 
-    async getLevelProgress() {
-      const unlocked = Number(
-        (db.prepare(q.M_GET).get('unlocked') as { value: string } | undefined)?.value ?? 0,
-      );
+    async getLevelProgress(userId) {
+      const unlocked = userUnlocked(userId);
       const records = new Map(
-        (db.prepare(q.P_LIST).all() as { level_key: string; passed: number; best_correct: number | null }[]).map(
+        (db.prepare(q.P_LIST).all(userId) as { level_key: string; passed: number; best_correct: number | null }[]).map(
           (r) => [r.level_key, { passed: r.passed === 1, bestCorrect: r.best_correct }],
         ),
       );
@@ -566,7 +655,7 @@ export function createStore(dataDir = DATA_DIR): Store {
       return statuses;
     },
 
-    async completeLevel(key, correct, total) {
+    async completeLevel(userId, key, correct, total) {
       const cfg = (() => {
         for (let r = 0; r < RANKS.length; r++) {
           for (let l = 0; l < LEVELS_PER_RANK; l++) {
@@ -575,14 +664,12 @@ export function createStore(dataDir = DATA_DIR): Store {
         }
         return null;
       })();
-      const unlocked = Number(
-        (db.prepare(q.M_GET).get('unlocked') as { value: string } | undefined)?.value ?? 0,
-      );
+      const unlocked = userUnlocked(userId);
       if (!cfg) return { passed: false, unlocked, newRankLabel: null };
       const passed = total > 0 && correct / total >= cfg.passRate;
-      const prev = db.prepare(q.P_GET).get(key) as { passed: number; best_correct: number | null } | undefined;
+      const prev = db.prepare(q.P_GET).get(userId, key) as { passed: number; best_correct: number | null } | undefined;
       db.prepare(q.P_UPSERT).run(
-        key,
+        userId, key,
         passed || prev?.passed === 1 ? 1 : 0,
         Math.max(prev?.best_correct ?? -1, correct),
         new Date().toISOString(),
@@ -590,7 +677,7 @@ export function createStore(dataDir = DATA_DIR): Store {
       let newRankLabel: string | null = null;
       if (passed && Number(key) === unlocked) {
         const nextUnlocked = Number(key) + 1;
-        db.prepare(q.M_SET).run('unlocked', String(nextUnlocked));
+        db.prepare(q.M_SET).run(`unlocked:${userId}`, String(nextUnlocked));
         const nextCfg = levelConfig(
           Math.floor(nextUnlocked / LEVELS_PER_RANK),
           nextUnlocked % LEVELS_PER_RANK,

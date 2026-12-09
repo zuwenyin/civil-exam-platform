@@ -1,8 +1,9 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Attempt, Question } from '@cep/shared';
+import { migrateToUserScoped } from '../db/schema.js';
 import { createStore } from '../store.js';
 
 /**
@@ -88,16 +89,16 @@ describe('旧版 JSON → SQLite 迁移', () => {
     const paper = await store.getPaper('国考-2025');
     expect(paper?.materials).toHaveLength(0); // 示例题未引用 m1 → 被清理
 
-    // 作答记录
-    const attempts = await store.listAttempts();
+    // 作答记录（归属默认用户 local）
+    const attempts = await store.listAttempts('local');
     expect(attempts).toHaveLength(1);
     expect(attempts[0].details[0].correct).toBe(false);
 
     // 收藏
-    expect((await store.listFavorites()).questionIds).toEqual(['国考-2025-q1']);
+    expect((await store.listFavorites('local')).questionIds).toEqual(['国考-2025-q1']);
 
     // 闯关进度
-    const levels = await store.getLevelProgress();
+    const levels = await store.getLevelProgress('local');
     expect(levels[2].passed).toBe(true);
     expect(levels[2].bestCorrect).toBe(9);
     expect(levels[3].unlocked).toBe(true); // unlocked = 3 → key<=3 解锁
@@ -130,6 +131,40 @@ describe('旧版 JSON → SQLite 迁移', () => {
     const dir = await mkdtemp(join(tmpdir(), 'cep-migrate-'));
     const store = createStore(dir);
     expect((await store.listPapers()).total).toBe(0);
-    expect((await store.listAttempts())).toHaveLength(0);
+    expect((await store.listAttempts('local'))).toHaveLength(0);
+  });
+});
+
+describe('旧 SQLite 库升级（补 user_id）', () => {
+  it('无 user_id 的旧表升级后归属 local，且幂等', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = await mkdtemp(join(tmpdir(), 'cep-upgrade-'));
+    const dbPath = join(dir, 'legacy.db');
+    const db = new DatabaseSync(dbPath);
+    // 手工建"登录功能上线前"的旧表结构
+    db.exec(`
+      CREATE TABLE questions (id TEXT PRIMARY KEY);
+      CREATE TABLE attempts (id TEXT PRIMARY KEY, paper_id TEXT, score REAL, created_at TEXT);
+      CREATE TABLE favorites (question_id TEXT PRIMARY KEY, added_at TEXT);
+      CREATE TABLE progress (level_key TEXT PRIMARY KEY, passed INTEGER, best_correct INTEGER, updated_at TEXT);
+      INSERT INTO attempts (id, paper_id, score) VALUES ('a1', '国考-2025', 3);
+      INSERT INTO favorites (question_id, added_at) VALUES ('q1', '2026-01-01T00:00:00.000Z');
+      INSERT INTO progress (level_key, passed, best_correct, updated_at) VALUES ('0', 1, 8, '2026-01-01T00:00:00.000Z');
+    `);
+
+    // 升级（第一次）
+    migrateToUserScoped(db);
+    const cols = (db.prepare('PRAGMA table_info(attempts)').all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toContain('user_id');
+    expect(db.prepare('SELECT user_id FROM attempts').all()).toEqual([{ user_id: 'local' }]);
+    expect(db.prepare('SELECT user_id, question_id FROM favorites').all()).toEqual([{ user_id: 'local', question_id: 'q1' }]);
+    expect((db.prepare('SELECT user_id, level_key FROM progress').all() as unknown[]).length).toBe(1);
+    expect((db.prepare("SELECT id FROM users WHERE username='local'").all() as unknown[]).length).toBe(1);
+
+    // 升级（第二次）：幂等，不报错不重复
+    expect(() => migrateToUserScoped(db)).not.toThrow();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual({ n: 1 });
+    db.close();
+    await rm(dir, { recursive: true, force: true });
   });
 });

@@ -20,7 +20,7 @@ async function freshApp() {
   const dir = await mkdtemp(join(tmpdir(), 'cep-routes-'));
   const store = createStore(dir);
   currentStore = store;
-  const app = createRoutes(store);
+  const app = createRoutes(store) as unknown as Hono;
   // 暴露 store 供测试直接播种（createRoutes 内部闭包持有同一实例）
   (app as unknown as { store: typeof store }).store = store;
   return { app };
@@ -51,6 +51,24 @@ const FIXTURE: Question[] = [
 
 const json = (body: unknown) => JSON.stringify(body);
 
+/** 注册一个用户并返回其会话 Cookie（后续请求带上即可鉴权） */
+async function registerUser(app: Hono, username = 'tester'): Promise<string> {
+  const res = await app.request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: json({ username, password: 'secret123' }),
+  });
+  expect(res.status).toBe(200);
+  const setCookie = res.headers.get('set-cookie');
+  expect(setCookie).toBeTruthy();
+  return setCookie!.split(';')[0]; // "cep_token=xxx"
+}
+
+/** 带会话 Cookie 的请求 */
+function authed(app: Hono, cookie: string, path: string, init?: RequestInit) {
+  return app.request(path, { ...init, headers: { ...(init?.headers ?? {}), cookie } });
+}
+
 describe('GET /api/health', () => {
   it('返回 ok 与服务器时间', async () => {
     const { app } = await freshApp();
@@ -62,7 +80,111 @@ describe('GET /api/health', () => {
   });
 });
 
-describe('试卷与题库端点', () => {
+describe('认证端点', () => {
+  it('未登录访问个人端点 → 401', async () => {
+    const { app } = await freshApp();
+    for (const path of ['/api/attempts', '/api/wrongs', '/api/favorites', '/api/stats', '/api/progress']) {
+      const res = await app.request(path);
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it('注册：参数校验（用户名 2-32、密码≥6）；重复用户名 409', async () => {
+    const { app } = await freshApp();
+    const shortName = await app.request('/api/auth/register', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'a', password: 'secret123' }),
+    });
+    expect(shortName.status).toBe(400);
+    const shortPw = await app.request('/api/auth/register', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'validname', password: '123' }),
+    });
+    expect(shortPw.status).toBe(400);
+    const first = await registerUser(app, 'dup-user');
+    expect(first).toBeTruthy();
+    const dup = await app.request('/api/auth/register', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'dup-user', password: 'secret123' }),
+    });
+    expect(dup.status).toBe(409);
+  });
+
+  it('登录：密码错误 401（不泄露用户是否存在）；正确登录下发 Cookie', async () => {
+    const { app } = await freshApp();
+    await registerUser(app, 'alice');
+    const bad = await app.request('/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'alice', password: 'wrong-password' }),
+    });
+    expect(bad.status).toBe(401);
+    const ghost = await app.request('/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'nobody', password: 'wrong-password' }),
+    });
+    expect(ghost.status).toBe(401);
+    const ok = await app.request('/api/auth/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ username: 'alice', password: 'secret123' }),
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('set-cookie')).toBeTruthy();
+    const me = await (await authed(app, ok.headers.get('set-cookie')!.split(';')[0], '/api/auth/me')).json() as {
+      user: { username: string };
+    };
+    expect(me.user.username).toBe('alice');
+  });
+
+  it('登出后 Cookie 失效；伪造 Cookie 返回 401', async () => {
+    const { app } = await freshApp();
+    const cookie = await registerUser(app, 'bob');
+    const res = await authed(app, cookie, '/api/auth/logout', { method: 'POST' });
+    expect(res.status).toBe(200);
+    const after = await app.request('/api/attempts');
+    expect(after.status).toBe(401);
+    const forged = await app.request('/api/attempts', { headers: { cookie: 'cep_token=not-a-real-token' } });
+    expect(forged.status).toBe(401);
+  });
+
+  it('两个用户的数据完全隔离', async () => {
+    const { app } = await freshApp();
+    const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    const cookieA = await registerUser(app, 'user-a');
+    const cookieB = await registerUser(app, 'user-b');
+
+    // A 作答并错题
+    await authed(app, cookieA, '/api/attempts', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['B'] }, durationSec: 10 }),
+    });
+    // B 收藏
+    await authed(app, cookieB, '/api/favorites', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: json({ questionId: '国考-2025-q1' }),
+    });
+
+    const attemptsA = await (await authed(app, cookieA, '/api/attempts')).json() as { attempts: unknown[] };
+    expect(attemptsA.attempts).toHaveLength(1);
+    const attemptsB = await (await authed(app, cookieB, '/api/attempts')).json() as { attempts: unknown[] };
+    expect(attemptsB.attempts).toHaveLength(0);
+
+    const wrongsB = await (await authed(app, cookieB, '/api/wrongs')).json() as { total: number };
+    expect(wrongsB.total).toBe(0);
+    const statsA = await (await authed(app, cookieA, '/api/stats')).json() as { answered: number };
+    // answered 按「作答题数」计：一次作答覆盖该卷 3 题
+    expect(statsA.answered).toBe(3);
+    const statsB = await (await authed(app, cookieB, '/api/stats')).json() as { answered: number };
+    expect(statsB.answered).toBe(0);
+
+    const favB = await (await authed(app, cookieB, '/api/favorites')).json() as { items: unknown[] };
+    expect(favB.items).toHaveLength(1);
+    const favA = await (await authed(app, cookieA, '/api/favorites')).json() as { items: unknown[] };
+    expect(favA.items).toHaveLength(0);
+  });
+});
+
+describe('试卷与题库端点（免登录）', () => {
   it('GET /api/papers 列表、过滤与分页', async () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
@@ -126,13 +248,14 @@ describe('试卷与题库端点', () => {
   });
 });
 
-describe('POST /api/attempts 提交批改', () => {
+describe('POST /api/attempts 提交批改（需登录）', () => {
   it('全对得满分；返回 attempt 含每题详情', async () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    const cookie = await registerUser(app);
 
-    const res = await app.request('/api/attempts', {
+    const res = await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['A'], '国考-2025-q2': ['A', 'C'], '国考-2025-q3': ['B'] }, durationSec: 600 }),
@@ -152,7 +275,8 @@ describe('POST /api/attempts 提交批改', () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
-    const res = await app.request('/api/attempts', {
+    const cookie = await registerUser(app);
+    const res = await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['A'], '国考-2025-q2': ['A'], '国考-2025-q3': ['A'] }, durationSec: 60 }),
@@ -162,19 +286,20 @@ describe('POST /api/attempts 提交批改', () => {
     expect(body.score).toBe(1);
   });
 
-  it('未作答题计为错误；缺 paperId → 400；试卷不存在 → 404', async () => {
+  it('缺 paperId → 400；试卷不存在 → 404', async () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    const cookie = await registerUser(app);
 
-    const noPaper = await app.request('/api/attempts', {
+    const noPaper = await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ answers: {}, durationSec: 1 }),
     });
     expect(noPaper.status).toBe(400);
 
-    const bad = await app.request('/api/attempts', {
+    const bad = await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: '不存在的卷', answers: {}, durationSec: 1 }),
@@ -186,6 +311,7 @@ describe('POST /api/attempts 提交批改', () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE, []);
+    const cookie = await registerUser(app);
 
     const composed = (await (
       await app.request('/api/papers/random', {
@@ -198,7 +324,7 @@ describe('POST /api/attempts 提交批改', () => {
 
     const answers: Record<string, string[]> = {};
     for (const item of composed.questions) answers[item.id] = [...item.answer];
-    const res = await app.request('/api/attempts', {
+    const res = await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: 'random-abc', answers, durationSec: 120, modules: ['常识判断'], count: 2 }),
@@ -209,22 +335,20 @@ describe('POST /api/attempts 提交批改', () => {
   });
 });
 
-describe('作答记录 / 错题 / 收藏 / 统计', () => {
+describe('作答记录 / 错题 / 收藏 / 统计（需登录）', () => {
   it('GET /api/attempts 按时间倒序', async () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
-    await app.request('/api/attempts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['A'] }, durationSec: 10 }),
-    });
-    await app.request('/api/attempts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['B'] }, durationSec: 20 }),
-    });
-    const list = await (await app.request('/api/attempts')).json() as { attempts: { createdAt: string }[] };
+    const cookie = await registerUser(app);
+    for (const ans of [{ '国考-2025-q1': ['A'] }, { '国考-2025-q1': ['B'] }]) {
+      await authed(app, cookie, '/api/attempts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: json({ paperId: '国考-2025', answers: ans, durationSec: 10 }),
+      });
+    }
+    const list = await (await authed(app, cookie, '/api/attempts')).json() as { attempts: { createdAt: string }[] };
     expect(list.attempts).toHaveLength(2);
     expect(list.attempts[0].createdAt >= list.attempts[1].createdAt).toBe(true);
   });
@@ -233,12 +357,13 @@ describe('作答记录 / 错题 / 收藏 / 统计', () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
-    await app.request('/api/attempts', {
+    const cookie = await registerUser(app);
+    await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['B'], '国考-2025-q2': ['A'] }, durationSec: 10 }),
     });
-    const wrongs = await (await app.request('/api/wrongs')).json() as {
+    const wrongs = await (await authed(app, cookie, '/api/wrongs')).json() as {
       total: number; items: { question: { id: string }; wrongCount: number }[];
     };
     expect(wrongs.total).toBe(3); // q1 错、q2 漏选错、q3 未作答错
@@ -249,24 +374,25 @@ describe('作答记录 / 错题 / 收藏 / 统计', () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE, []);
+    const cookie = await registerUser(app);
 
-    const add = await app.request('/api/favorites', {
+    const add = await authed(app, cookie, '/api/favorites', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ questionId: '国考-2025-q1' }),
     });
     expect(add.status).toBe(200);
-    await app.request('/api/favorites', {
+    await authed(app, cookie, '/api/favorites', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ questionId: '国考-2025-q1' }),
     });
-    const list = await (await app.request('/api/favorites')).json() as { items: { id: string }[] };
+    const list = await (await authed(app, cookie, '/api/favorites')).json() as { items: { id: string }[] };
     expect(list.items).toHaveLength(1);
 
-    const del = await app.request('/api/favorites/%E5%9B%BD%E8%80%83-2025-q1', { method: 'DELETE' });
+    const del = await authed(app, cookie, '/api/favorites/%E5%9B%BD%E8%80%83-2025-q1', { method: 'DELETE' });
     expect(del.status).toBe(200);
-    const after = await (await app.request('/api/favorites')).json() as { items: unknown[] };
+    const after = await (await authed(app, cookie, '/api/favorites')).json() as { items: unknown[] };
     expect(after.items).toHaveLength(0);
   });
 
@@ -274,12 +400,13 @@ describe('作答记录 / 错题 / 收藏 / 统计', () => {
     const { app } = await freshApp();
     const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
     await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
-    await app.request('/api/attempts', {
+    const cookie = await registerUser(app);
+    await authed(app, cookie, '/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['A'], '国考-2025-q2': ['A', 'C'] }, durationSec: 30 }),
     });
-    const stats = await (await app.request('/api/stats')).json() as {
+    const stats = await (await authed(app, cookie, '/api/stats')).json() as {
       answered: number; correct: number; rate: number; wrongs: number; papers: number;
     };
     expect(stats.answered).toBe(3);
@@ -290,10 +417,11 @@ describe('作答记录 / 错题 / 收藏 / 统计', () => {
   });
 });
 
-describe('闯关端点', () => {
+describe('闯关端点（需登录）', () => {
   it('GET /api/progress 初始 1008 关', async () => {
     const { app } = await freshApp();
-    const levels = await (await app.request('/api/progress')).json() as unknown[];
+    const cookie = await registerUser(app);
+    const levels = await (await authed(app, cookie, '/api/progress')).json() as unknown[];
     expect(levels).toHaveLength(1008);
     expect((levels[0] as { unlocked: boolean }).unlocked).toBe(true);
     expect((levels[1] as { unlocked: boolean }).unlocked).toBe(false);
@@ -301,7 +429,8 @@ describe('闯关端点', () => {
 
   it('POST /api/levels/complete 通过解锁下一关', async () => {
     const { app } = await freshApp();
-    const res = await app.request('/api/levels/complete', {
+    const cookie = await registerUser(app);
+    const res = await authed(app, cookie, '/api/levels/complete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({ key: '0', correct: 7, total: 10 }),
@@ -310,13 +439,14 @@ describe('闯关端点', () => {
     expect(body.passed).toBe(true);
     expect(body.unlocked).toBe(1);
 
-    const levels = await (await app.request('/api/progress')).json() as { unlocked: boolean }[];
+    const levels = await (await authed(app, cookie, '/api/progress')).json() as { unlocked: boolean }[];
     expect(levels[1].unlocked).toBe(true);
   });
 
   it('POST /api/levels/complete 缺 key → 400', async () => {
     const { app } = await freshApp();
-    const res = await app.request('/api/levels/complete', {
+    const cookie = await registerUser(app);
+    const res = await authed(app, cookie, '/api/levels/complete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: json({}),
@@ -325,7 +455,7 @@ describe('闯关端点', () => {
   });
 });
 
-describe('POST /api/papers/random 组卷', () => {
+describe('POST /api/papers/random 组卷（免登录）', () => {
   const post = (app: Hono, body: unknown) =>
     app.request('/api/papers/random', {
       method: 'POST',

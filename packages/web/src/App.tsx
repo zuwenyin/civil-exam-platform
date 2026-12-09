@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
+import { api, type CurrentUser } from './api.js';
 import PapersPage from './pages/PapersPage.js';
 import PaperTakePage from './pages/PaperTakePage.js';
 import ResultPage from './pages/ResultPage.js';
@@ -11,6 +12,7 @@ import StatsPage from './pages/StatsPage.js';
 import ComposePage from './pages/ComposePage.js';
 import LevelsPage from './pages/LevelsPage.js';
 import LevelPlayPage from './pages/LevelPlayPage.js';
+import LoginPage from './pages/LoginPage.js';
 
 const THEMES = [
   { id: 'light', label: '默认', icon: '☀' },
@@ -37,6 +39,30 @@ function useTheme() {
 
 export default function App() {
   const [theme, setTheme] = useTheme();
+  const [user, setUser] = useState<CurrentUser | null>(null);
+  const [checking, setChecking] = useState(true);
+
+  // 启动时校验会话（Cookie 有效则直接进主界面）
+  useEffect(() => {
+    api
+      .me()
+      .then((u) => setUser(u))
+      .catch(() => setUser(null))
+      .finally(() => setChecking(false));
+  }, []);
+
+  async function logout() {
+    await api.logout().catch(() => undefined);
+    setUser(null);
+  }
+
+  if (checking) {
+    return <main className="container"><div className="empty">正在校验登录状态…</div></main>;
+  }
+
+  if (!user) {
+    return <LoginPage onSuccess={setUser} />;
+  }
 
   return (
     <>
@@ -56,6 +82,12 @@ export default function App() {
             <NavLink to="/favorites">收藏夹</NavLink>
             <NavLink to="/history">我的记录</NavLink>
           </nav>
+          <div className="user-chip" title={`已登录：${user.username}`}>
+            <span className="user-name">{user.username}</span>
+            <button className="btn ghost small" type="button" onClick={logout}>
+              退出
+            </button>
+          </div>
           <div className="theme-switch" role="group" aria-label="界面风格">
             {THEMES.map((t) => (
               <button

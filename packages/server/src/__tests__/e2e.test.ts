@@ -10,7 +10,7 @@ import { closeStore, createStore } from '../store.js';
 import type { Question } from '@cep/shared';
 
 /**
- * e2e：真实 TCP（node:http + fetch）打通「组卷 → 作答 → 批改 → 错题 → 闯关」全链路。
+ * e2e：真实 TCP（node:http + fetch）打通「注册 → 组卷 → 作答 → 批改 → 错题 → 闯关」全链路。
  * 与集成测试的区别：请求经过真实 HTTP 解析层，而非 Hono 内存 request。
  */
 
@@ -34,6 +34,7 @@ let base: string;
 let dir: string;
 let imagesDir: string;
 let store: ReturnType<typeof createStore>;
+let cookie = ''; // 会话 Cookie（e2e-user）
 
 async function start(): Promise<void> {
   dir = await mkdtemp(join(tmpdir(), 'cep-e2e-'));
@@ -42,7 +43,7 @@ async function start(): Promise<void> {
   await writeFile(join(imagesDir, 'a.webp'), Buffer.from([0x52, 0x49, 0x46, 0x46])); // RIFF 头即可
   store = createStore(dir);
   await store.writeSeed('国考-2025', fixtures, []);
-  const app: Hono = createRoutes(store);
+  const app: Hono = createRoutes(store) as unknown as Hono;
   app.route('/', createImageRoutes(imagesDir));
 
   server = createServer((req, res) => {
@@ -68,6 +69,16 @@ async function start(): Promise<void> {
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw new Error('no port');
   base = `http://127.0.0.1:${addr.port}`;
+
+  // 注册 e2e 用户并保存会话 Cookie
+  const reg = await fetch(base + '/api/auth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'e2e-user', password: 'secret123' }),
+  });
+  expect(reg.status).toBe(200);
+  cookie = (reg.headers.get('set-cookie') ?? '').split(';')[0];
+  expect(cookie).toBeTruthy();
 }
 
 async function stop(): Promise<void> {
@@ -84,8 +95,13 @@ async function json(path: string, init?: RequestInit): Promise<{ status: number;
   return { status: res.status, body: await res.json() };
 }
 
-describe('e2e 全链路（真实 HTTP）', () => {
-  it('health → papers → paper detail → questions', async () => {
+/** 带会话 Cookie 的请求（个人端点） */
+async function authed(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
+  return json(path, { ...init, headers: { ...(init?.headers ?? {}), cookie } });
+}
+
+describe('e2e 全链路（真实 HTTP + 登录会话）', () => {
+  it('health → papers → paper detail → questions（免登录）', async () => {
     const health = await json('/api/health');
     expect(health.status).toBe(200);
     expect((health.body as { ok: boolean }).ok).toBe(true);
@@ -114,7 +130,7 @@ describe('e2e 全链路（真实 HTTP）', () => {
 
     const answers: Record<string, string[]> = {};
     for (const q of paper.questions) answers[q.id] = [...q.answer];
-    const graded = await json('/api/attempts', {
+    const graded = await authed('/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ paperId: 'random-e2e1', answers, durationSec: 300, count: 3 }),
@@ -122,10 +138,10 @@ describe('e2e 全链路（真实 HTTP）', () => {
     expect(graded.status).toBe(200);
     expect((graded.body as { correctCount: number }).correctCount).toBe(3);
 
-    const wrongs = await json('/api/wrongs');
+    const wrongs = await authed('/api/wrongs');
     expect((wrongs.body as { total: number }).total).toBe(0);
 
-    const stats = await json('/api/stats');
+    const stats = await authed('/api/stats');
     const s = stats.body as { answered: number; correct: number; rate: number };
     expect(s.answered).toBe(3);
     expect(s.correct).toBe(3);
@@ -133,7 +149,7 @@ describe('e2e 全链路（真实 HTTP）', () => {
   });
 
   it('答错 → 错题本出现该题；收藏增删', async () => {
-    const wrong = await json('/api/attempts', {
+    const wrong = await authed('/api/attempts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -145,30 +161,30 @@ describe('e2e 全链路（真实 HTTP）', () => {
     expect(wrong.status).toBe(200);
     expect((wrong.body as { score: number }).score).toBe(0);
 
-    const wrongs = await json('/api/wrongs');
+    const wrongs = await authed('/api/wrongs');
     const w = wrongs.body as { total: number; items: { question: { id: string }; wrongCount: number }[] };
     expect(w.total).toBe(3); // q1 错、q2 漏选错、q3 未作答错
     expect(w.items[0].wrongCount).toBe(1);
 
-    const favAdd = await json('/api/favorites', {
+    const favAdd = await authed('/api/favorites', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ questionId: '国考-2025-q1' }),
     });
     expect(favAdd.status).toBe(200);
-    const favList = await json('/api/favorites');
+    const favList = await authed('/api/favorites');
     expect((favList.body as { items: { id: string }[] }).items).toHaveLength(1);
-    const favDel = await json('/api/favorites/%E5%9B%BD%E8%80%83-2025-q1', { method: 'DELETE' });
+    const favDel = await authed('/api/favorites/%E5%9B%BD%E8%80%83-2025-q1', { method: 'DELETE' });
     expect(favDel.status).toBe(200);
-    const favAfter = await json('/api/favorites');
+    const favAfter = await authed('/api/favorites');
     expect((favAfter.body as { items: unknown[] }).items).toHaveLength(0);
   });
 
   it('闯关：解锁推进 + 晋升职级', async () => {
-    const progress = await json('/api/progress');
+    const progress = await authed('/api/progress');
     expect((progress.body as unknown[]).length).toBe(1008);
 
-    const pass = await json('/api/levels/complete', {
+    const pass = await authed('/api/levels/complete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ key: '0', correct: 7, total: 10 }),
@@ -178,14 +194,14 @@ describe('e2e 全链路（真实 HTTP）', () => {
 
     // 快速推进到见习职员最后一关
     for (let i = 1; i <= 110; i++) {
-      const r = await json('/api/levels/complete', {
+      const r = await authed('/api/levels/complete', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ key: String(i), correct: 10, total: 10 }),
       });
       expect((r.body as { unlocked: number }).unlocked).toBe(i + 1);
     }
-    const last = await json('/api/levels/complete', {
+    const last = await authed('/api/levels/complete', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ key: '111', correct: 12, total: 15 }),

@@ -9,9 +9,6 @@ import { createRoutes, seedIfEmpty } from './routes.js';
 const PORT = Number(process.env.PORT ?? 3100);
 // 测试/e2e 可用 CEP_DATA_DIR 指向临时数据目录，避免污染真实数据
 const DATA_DIR = process.env.CEP_DATA_DIR ? resolve(process.env.CEP_DATA_DIR) : undefined;
-const store = createStore(DATA_DIR);
-
-const app = createRoutes(store);
 
 const MIME: Record<string, string> = {
   '.webp': 'image/webp',
@@ -47,9 +44,12 @@ export function createImageRoutes(imagesDir: string): Hono {
 // 静态图片：/api/images/90-图片/题目图/xxx.webp → packages/server/data/images/...
 const here = dirname(fileURLToPath(import.meta.url));
 const IMAGES_DIR = join(here, '..', 'data', 'images');
-app.route('/', createImageRoutes(IMAGES_DIR));
 
 async function main() {
+  // createStore 内部已完成建表与旧库 user_id 迁移（幂等）
+  const store = createStore(DATA_DIR);
+  const app = createRoutes(store);
+  app.route('/', createImageRoutes(IMAGES_DIR));
   await seedIfEmpty(store);
   const server = serve({ fetch: app.fetch, port: PORT }, (info) => {
     console.log(`[cep-server] 考公考编真题平台 API 已启动: http://localhost:${info.port}`);

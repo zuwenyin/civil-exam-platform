@@ -406,3 +406,25 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
 .result-emoji { font-size: 44px; }
 .result-score { font-size: 28px; font-weight: 800; margin: 8px 0 4px; }
 .rank-up { margin-top: 12px; color: var(--ok); font-weight: 700; }
+
+/* 登录页 */
+.login-wrap { display: grid; place-items: center; min-height: 60vh; padding: 24px 0; }
+.login-card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 14px; }
+.login-card h2 { margin: 0; text-align: center; }
+.login-sub { margin: -6px 0 6px; text-align: center; color: var(--ink-soft); font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.field input {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 15px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.field input:focus { outline: 2px solid var(--brand); outline-offset: 0; border-color: var(--brand); }
+.login-error { color: var(--bad); font-size: 13px; background: var(--bad-soft); border-radius: 8px; padding: 8px 12px; }
+
+/* 顶栏用户区 */
+.user-chip { display: flex; align-items: center; gap: 8px; margin-left: 12px; }
+.user-name { font-size: 13px; color: var(--ink-soft); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.small { padding: 4px 10px; font-size: 12px; }

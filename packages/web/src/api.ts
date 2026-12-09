@@ -11,19 +11,61 @@ import type {
 
 const BASE = '/api';
 
+/** 会话是否已建立（用于 401 时自动回登录页，避免死循环） */
+let sessionActive = false;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
   });
   if (!res.ok) {
+    // 会话中途失效（过期/被顶号）：回登录页重新认证
+    if (
+      res.status === 401 &&
+      sessionActive &&
+      !path.startsWith('/auth/') &&
+      typeof window !== 'undefined'
+    ) {
+      sessionActive = false;
+      window.location.reload();
+    }
     const text = await res.text().catch(() => '');
     throw new Error(`请求失败 (${res.status}): ${text || res.statusText}`);
   }
   return res.json() as Promise<T>;
 }
 
+export interface CurrentUser {
+  id: string;
+  username: string;
+}
+
 export const api = {
+  // ---- 登录与会话 ----
+  me: () =>
+    request<{ user: CurrentUser }>('/auth/me').then((r) => {
+      sessionActive = true;
+      return r.user;
+    }),
+
+  register: (username: string, password: string) =>
+    request<{ user: CurrentUser }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  login: (username: string, password: string) =>
+    request<{ user: CurrentUser }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () =>
+    request<{ ok: boolean }>('/auth/logout', { method: 'POST' }).then(() => {
+      sessionActive = false;
+    }),
+
   listPapers: (params: {
     province?: string;
     year?: number;
