@@ -52,6 +52,10 @@ export default function App() {
   }, []);
 
   async function logout() {
+    // 二次确认，避免误触直接退出
+    if (!window.confirm(`确定要退出登录吗？（${user.username}）`)) {
+      return;
+    }
     await api.logout().catch(() => undefined);
     setUser(null);
   }
