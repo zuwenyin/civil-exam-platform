@@ -579,13 +579,13 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
 @media (max-width: 640px) {
   .container { padding: 12px 12px 76px; } /* 底部留出悬浮交卷条高度 */
 
-  /* 顶栏：品牌 + 用户区一行，导航横向滑动而非换行堆叠 */
-  .topbar-inner { padding: 8px 12px; gap: 10px; flex-wrap: nowrap; }
-  .brand { font-size: 17px; }
+  /* 顶栏两行：第一行品牌+用户+主题，第二行导航横向滑动（避免一行挤爆溢出） */
+  .topbar-inner { padding: 8px 12px; gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+  .brand { font-size: 16px; }
   .brand .logo { width: 24px; height: 24px; font-size: 13px; }
   .nav-links {
     order: 3;
-    flex: 1 1 auto;
+    flex-basis: 100%;
     margin-left: 0;
     overflow-x: auto;
     scrollbar-width: none; /* Firefox */
@@ -595,9 +595,9 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
   }
   .nav-links::-webkit-scrollbar { display: none; }
   .nav-links a { font-size: 14px; }
-  .theme-switch { margin-left: auto; }
-  .user-chip { margin-left: 0; }
-  .user-name { max-width: 72px; }
+  .user-chip { margin-left: auto; }
+  .theme-switch { margin-left: 8px; }
+  .user-name { max-width: 64px; }
 
   .page-title { font-size: 19px; }
   .page-sub { font-size: 13px; margin-bottom: 14px; }
@@ -665,9 +665,14 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
   .ai-bar { flex-direction: column; align-items: stretch; gap: 8px; }
   .ai-bar .btn { width: 100%; }
 
-  /* 触控目标加大（退出按钮 / 主题按钮） */
+  /* 触控目标加大（退出按钮）；主题按钮保持 30px 保证首行不溢出 */
   .btn.small { padding: 8px 12px; font-size: 13px; }
-  .theme-btn { width: 34px; height: 34px; }
+  .theme-btn { width: 30px; height: 30px; }
+}
+
+/* 超窄屏（<360px）：隐藏用户名，只留退出按钮 */
+@media (max-width: 360px) {
+  .user-name { display: none; }
 }
 
 /* 底部操作条：PC 端流式居中，手机端媒体查询内改为悬浮固定 */
