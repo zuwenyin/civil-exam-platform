@@ -151,3 +151,14 @@ pnpm import -- data/extra-papers.json
 | GET | `/api/modules` | 省市、模块、题型聚合 |
 | POST | `/api/attempts` | 提交作答并自动批改 |
 | GET | `/api/attempts` | 作答记录 |
+
+## 开源协议
+
+本项目采用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)（署名-非商业性使用-相同方式共享 4.0 国际）协议发布，详见 [LICENSE](LICENSE)。
+
+**版权归属：© 2026 zuwenyin**（作者/权利人，使用或再分发时须保留此署名）
+
+- ✅ 允许：自行使用、修改、研究、学习、再分发（须署名）
+- ❌ 禁止：任何以商业牟利为目的的使用与分发
+- 🔄 修改后的衍生作品必须以相同协议（CC BY-NC-SA 4.0 或后续版本）发布
+- ⚠️ 本协议比 MIT 等宽松协议严格：商业用途需另行获得作者书面授权
