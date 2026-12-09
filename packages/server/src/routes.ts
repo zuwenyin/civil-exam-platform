@@ -3,7 +3,10 @@ import type { Question, WrongAnalysis, WrongEntry } from '@cep/shared';
 import type { Store } from './store.js';
 import { grade } from './grading.js';
 import { getSeedDataset, listSeedPapers } from './seed-data.js';
-import { AiNotConfiguredError, analyzeWrongs } from './ai.js';
+import { AiNotConfiguredError, getAiConfig, streamWrongsAnalysis } from './ai.js';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   clearCookie,
   hashPasswordOnce,
@@ -280,9 +283,30 @@ function validateCredentials(body: unknown): { username: string; password: strin
   });
 
   // ---- AI 智能分析错题（需登录；按错题总数缓存，避免重复消耗 token） ----
-  const aiCache = new Map<string, { total: number; data: WrongAnalysis }>();
+  // 文件持久化缓存：服务端重启后缓存不丢失
+  const aiCacheFile = join(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'ai-cache.json');
+  let aiCache: Map<string, { total: number; data: WrongAnalysis }> | null = null;
+  function loadAiCache(): Map<string, { total: number; data: WrongAnalysis }> {
+    if (aiCache) return aiCache;
+    try {
+      const raw = JSON.parse(readFileSync(aiCacheFile, 'utf8')) as Record<string, { total: number; data: WrongAnalysis }>;
+      aiCache = new Map(Object.entries(raw));
+    } catch {
+      aiCache = new Map();
+    }
+    return aiCache;
+  }
+  function saveAiCache() {
+    if (!aiCache) return;
+    try {
+      mkdirSync(dirname(aiCacheFile), { recursive: true });
+      writeFileSync(aiCacheFile, JSON.stringify(Object.fromEntries(aiCache)));
+    } catch { /* ignore */ }
+  }
   app.post('/api/ai/wrong-analysis', auth, async (c) => {
     const userId = c.get('user').id;
+    /** force=true 跳过缓存，强制重新调用大模型（重新生成） */
+    const force = c.req.query('force') === '1' || c.req.header('X-Force-Regenerate') === 'true';
     const all: WrongEntry[] = [];
     for (let page = 1; all.length < 100; page++) {
       const r = await store.listWrongs(userId, page, 50);
@@ -290,27 +314,70 @@ function validateCredentials(body: unknown): { username: string; password: strin
       if (r.items.length < 50 || all.length >= r.total) break;
     }
     if (all.length === 0) return c.json({ error: '错题本为空，先去刷题积累错题再分析' }, 404);
-    const cached = aiCache.get(userId);
-    if (cached && cached.total === all.length) return c.json(cached.data);
+    // 未配置 LLM：必须在开始流式响应之前返回 503，否则状态码已是 200，
+    // 错误只能塞进响应体，前端拿不到明确的 503 语义
+    if (!getAiConfig().apiKey) return c.json({ error: new AiNotConfiguredError().message }, 503);
+    const cache = loadAiCache();
+    const cached = cache.get(userId);
+    // 缓存命中：仍走流式响应（前端统一按流解析），直接推送缓存数据后 [DONE]
+    if (!force && cached && cached.total === all.length) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(JSON.stringify(cached.data)));
+          controller.enqueue(encoder.encode('\n[DONE]'));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
     const modules: Record<string, number> = {};
     for (const w of all) modules[w.question.module] = (modules[w.question.module] ?? 0) + 1;
-    try {
-      const data = await analyzeWrongs({
-        modules,
-        total: all.length,
-        samples: all.slice(0, 12).map((w) => ({
-          stem: w.question.stem,
-          options: w.question.options,
-          answer: w.question.answer,
-          module: w.question.module,
-        })),
-      });
-      aiCache.set(userId, { total: all.length, data });
-      return c.json(data);
-    } catch (err) {
-      if (err instanceof AiNotConfiguredError) return c.json({ error: err.message }, 503);
-      throw err;
-    }
+    const input = {
+      modules,
+      total: all.length,
+      samples: all.slice(0, 12).map((w) => ({
+        stem: w.question.stem,
+        options: w.question.options,
+        answer: w.question.answer,
+        module: w.question.module,
+      })),
+    };
+
+    // 流式响应：边生成边推送 token，客户端实时渲染
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        try {
+          const data = await streamWrongsAnalysis(input, (text) => {
+            controller.enqueue(encoder.encode(text));
+          });
+          controller.enqueue(encoder.encode('\n[DONE]'));
+          cache.set(userId, { total: all.length, data });
+          saveAiCache();
+          controller.close();
+        } catch (err) {
+          const msg = err instanceof AiNotConfiguredError
+            ? err.message
+            : err instanceof Error ? err.message : String(err);
+          controller.enqueue(encoder.encode(`\n[ERROR]:${msg}`));
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+      },
+    });
   });
 
   // ---- 收藏夹（仅本人） ----

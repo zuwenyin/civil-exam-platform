@@ -5,9 +5,9 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "dev": "node ../../scripts/kill-port.mjs && node --env-file-if-exists=.env --import tsx --watch src/index.ts",
+    "dev": "node ../../scripts/kill-port.mjs 3106 && node --env-file-if-exists=.env --import tsx --watch src/index.ts",
     "build": "node build.mjs",
-    "start": "node ../../scripts/kill-port.mjs && node --env-file-if-exists=.env dist/index.js",
+    "start": "node ../../scripts/kill-port.mjs 3106 && node --env-file-if-exists=.env dist/index.js",
     "import": "tsx src/import-cli.ts",
     "typecheck": "tsc --noEmit"
   },

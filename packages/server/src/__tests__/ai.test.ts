@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { analyzeWrongs, AiNotConfiguredError, extractJson } from '../ai.js';
+import { analyzeWrongs, AiNotConfiguredError, streamWrongsAnalysis } from '../ai.js';
+import { extractJson } from '@cep/shared';
 
 describe('extractJson', () => {
   it('解析纯 JSON', () => {
@@ -85,5 +86,62 @@ describe('analyzeWrongs', () => {
     expect(result.plan).toHaveLength(1);
     expect(result.plan[0].day).toBe(1);
     expect(result.overallAdvice).toBe('先攻言语，再稳数量');
+  });
+});
+
+/** 用给定的 SSE 文本块构造可读流，模拟 LLM 流式响应 */
+function sseResponse(chunks: string[]) {
+  const encoder = new TextEncoder();
+  return {
+    ok: true,
+    body: new ReadableStream({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(encoder.encode(c));
+        controller.close();
+      },
+    }),
+  };
+}
+
+/** 把一段内容打成若干 SSE data 行（首尾各带一个换行，模拟真实分帧） */
+function sseLines(content: string): string {
+  return `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+}
+
+describe('streamWrongsAnalysis', () => {
+  const prevKey = process.env.LLM_API_KEY;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (prevKey === undefined) delete process.env.LLM_API_KEY;
+    else process.env.LLM_API_KEY = prevKey;
+  });
+
+  it('流式拼装 content 并解析为 WrongAnalysis', async () => {
+    process.env.LLM_API_KEY = 'test-key';
+    const payload = JSON.stringify({ summary: '资料分析最弱', weaknesses: [], plan: [], overallAdvice: '先攻资料' });
+    // 故意切成多个 SSE 块，覆盖跨块拼接
+    const chunks = [payload.slice(0, 7), payload.slice(7, 23), payload.slice(23)].map(sseLines);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sseResponse([...chunks, 'data: [DONE]\n\n'])));
+
+    const seen: string[] = [];
+    const result = await streamWrongsAnalysis(
+      { modules: { 资料分析: 3 }, samples: [], total: 3 },
+      (t) => seen.push(t),
+    );
+
+    expect(result.summary).toBe('资料分析最弱');
+    expect(seen.join('')).toBe(payload);
+  });
+
+  it('finish_reason=length：报错指向 max_tokens 截断，而非含糊的 JSON 解析失败', async () => {
+    process.env.LLM_API_KEY = 'test-key';
+    const truncated = '{"summary":"资料分析最弱","weaknesses":[{"module":"资料分';
+    const tail = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] })}\n\n`;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sseResponse([sseLines(truncated), tail])));
+
+    await expect(
+      streamWrongsAnalysis({ modules: {}, samples: [], total: 3 }, () => {}),
+    ).rejects.toThrow('LLM_MAX_TOKENS');
   });
 });

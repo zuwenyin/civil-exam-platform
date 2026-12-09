@@ -264,3 +264,65 @@ export function levelTitle(rankIndex: number, levelIndex: number): string {
   return `${RANKS[rankIndex]} · 第 ${levelIndex + 1} 关`;
 }
 
+/** 从模型输出中提取 JSON 对象（容忍代码块包裹与前后杂字） */
+export function extractJson(text: string): unknown {
+  const cleaned = text.replace(/```json|```/g, '').trim();
+  const start = cleaned.indexOf('{');
+  if (start < 0) throw new Error('模型输出无法解析为 JSON');
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  let end = -1;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inStr) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) { end = i; break; }
+      }
+    }
+  }
+  if (end <= start) throw new Error('模型输出无法解析为 JSON（对象未闭合，通常是被 max_tokens 截断）');
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch (err) {
+    // 保留原始原因，但把「可能是被截断」这一最常见的成因直接写进提示
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`模型输出 JSON 语法错误：${reason}（若反复出现，多为输出被 max_tokens 截断）`, { cause: err });
+  }
+}
+
+/** 校验模型输出的错题分析 JSON，缺失字段填默认值 */
+export function parseWrongAnalysis(raw: unknown): WrongAnalysis {
+  if (typeof raw !== 'object' || raw === null) throw new Error('模型输出不是 JSON 对象');
+  const obj = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+  return {
+    summary: str(obj.summary),
+    weaknesses: arr(obj.weaknesses).filter((w) => typeof w === 'object' && w !== null).map((w) => {
+      const item = w as Record<string, unknown>;
+      return {
+        module: str(item.module),
+        issue: str(item.issue),
+        suggestions: arr(item.suggestions).map((s) => str(s)),
+      };
+    }),
+    plan: arr(obj.plan).filter((p) => typeof p === 'object' && p !== null).map((p) => {
+      const item = p as Record<string, unknown>;
+      return {
+        day: Number(item.day) || 0,
+        focus: str(item.focus),
+        tasks: arr(item.tasks).map((t) => str(t)),
+      };
+    }),
+    overallAdvice: str(obj.overallAdvice),
+  };
+}
+

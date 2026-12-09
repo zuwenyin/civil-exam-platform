@@ -6,9 +6,9 @@ import type {
   PaperMeta,
   Question,
   Stats,
-  WrongAnalysis,
   WrongEntry,
 } from '@cep/shared';
+import { extractJson, parseWrongAnalysis } from '@cep/shared';
 
 const BASE = '/api';
 
@@ -115,9 +115,63 @@ export const api = {
   listWrongs: (page = 1, pageSize = 10) =>
     request<{ items: WrongEntry[]; total: number }>(`/wrongs?page=${page}&pageSize=${pageSize}`),
 
-  /** AI 智能分析错题（不足点 + 学习方向 + 专项训练计划） */
-  analyzeWrongs: () =>
-    request<WrongAnalysis>('/ai/wrong-analysis', { method: 'POST' }),
+  /** AI 智能分析错题（流式：边生成边通过 onChunk 推送文本增量；force=true 强制重新调用大模型） */
+  analyzeWrongs: (onChunk?: (text: string) => void, force?: boolean) =>
+    fetch('/api/ai/wrong-analysis' + (force ? '?force=1' : ''), {
+      method: 'POST',
+      credentials: 'include',
+      headers: force ? { 'X-Force-Regenerate': 'true' } : undefined,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          throw new Error(`请求失败 (${res.status}): ${text || res.statusText}`);
+        }
+        if (!res.body) throw new Error('响应体为空');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        const MARK_ERROR = '\n[ERROR]:';
+        const MARK_DONE = '\n[DONE]';
+        let fullText = '';
+        /** 尾部不足一个标记长度的残余，避免把被切断的标记当成正文 */
+        let tail = '';
+        /** 收到错误标记后的完整错误文案（可能继续分片到达） */
+        let errText = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (errText) {
+            errText += chunk;
+            continue;
+          }
+          tail += chunk;
+          const errIdx = tail.indexOf(MARK_ERROR);
+          if (errIdx >= 0) {
+            errText = tail.slice(errIdx + MARK_ERROR.length);
+            tail = '';
+            continue;
+          }
+          const doneIdx = tail.indexOf(MARK_DONE);
+          if (doneIdx >= 0) {
+            const rest = tail.slice(0, doneIdx);
+            fullText += rest;
+            if (rest) onChunk?.(rest);
+            tail = '';
+            break;
+          }
+          // 只推送安全前缀，末尾保留可能是半个标记的字符
+          const safe = Math.max(0, tail.length - MARK_ERROR.length + 1);
+          if (safe > 0) {
+            fullText += tail.slice(0, safe);
+            onChunk?.(tail.slice(0, safe));
+            tail = tail.slice(safe);
+          }
+        }
+        if (errText) throw new Error(errText.trim() || '分析失败');
+        fullText += tail;
+        return parseWrongAnalysis(extractJson(fullText));
+      }),
 
   listFavorites: () => request<{ items: Question[] }>('/favorites'),
 

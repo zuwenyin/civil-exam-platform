@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { StemView, OptionText } from '../components/StemView.js';
+import AiDialog from '../components/AiDialog.js';
+import { Streamdown } from 'streamdown';
 import type { Question, WrongAnalysis, WrongEntry } from '@cep/shared';
 
 const PAGE_SIZE = 10;
@@ -18,6 +20,30 @@ export default function WrongsPage() {
   const [analysis, setAnalysis] = useState<WrongAnalysis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
+  /** 流式接收中的原始文本（实时展示用） */
+  const [streamingText, setStreamingText] = useState('');
+  /** 流式文本容器 ref，用于自动滚动到底部 */
+  const streamRef = useRef<HTMLDivElement>(null);
+  /** 客户端缓存：上次分析时的错题总数，避免重复调用 AI（用 state 而非 ref，渲染期要读它） */
+  const [cachedAnalysis, setCachedAnalysis] = useState<{ total: number; data: WrongAnalysis } | null>(null);
+
+  // 尝试将流式文本格式化为可读的 JSON（解析失败则原样显示）
+  const streamingDisplay = useMemo(() => {
+    if (!streamingText) return '';
+    try {
+      return JSON.stringify(JSON.parse(streamingText), null, 2);
+    } catch {
+      return streamingText;
+    }
+  }, [streamingText]);
+
+  // 流式文本更新时自动滚动到底部
+  // oxlint-disable-next-line react(exhaustive-effect-dependencies) -- 依赖流式文本变化触发滚动，effect 内不读派生的 display
+  useEffect(() => {
+    if (streamRef.current) {
+      streamRef.current.scrollTop = streamRef.current.scrollHeight;
+    }
+  }, [streamingDisplay]);
 
   useEffect(() => {
     // oxlint-disable-next-line react(set-state-in-effect) -- 分页加载
@@ -47,11 +73,27 @@ export default function WrongsPage() {
     setMastered((prev) => new Set(prev).add(questionId));
   }
 
-  async function runAnalysis() {
+  async function runAnalysis(force = false) {
+    // 客户端缓存：错题总数未变且非强制时，直接复用上次结果，不调 API
+    if (!force && cachedAnalysis && cachedAnalysis.total === total) {
+      setAnalysis(cachedAnalysis.data);
+      setAiLoading(false);
+      return;
+    }
     setAiLoading(true);
     setAiError('');
+    setStreamingText('');
+    setAnalysis(null);
     try {
-      setAnalysis(await api.analyzeWrongs());
+      const data = await api.analyzeWrongs(
+        (chunk) => {
+          setStreamingText((prev) => prev + chunk);
+        },
+        force,
+      );
+      setStreamingText('');
+      setAnalysis(data);
+      setCachedAnalysis({ total, data });
     } catch (e) {
       setAiError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -67,8 +109,8 @@ export default function WrongsPage() {
       </p>
 
       <div className="ai-bar">
-        <button className="btn" disabled={total === 0 || aiLoading} onClick={runAnalysis}>
-          {aiLoading ? 'AI 分析中…' : '✨ AI 智能分析'}
+        <button className="btn" disabled={total === 0 || aiLoading} onClick={() => runAnalysis()}>
+          {aiLoading ? 'AI 分析中…' : cachedAnalysis && cachedAnalysis.total === total ? '✨ 查看分析（缓存）' : '✨ AI 智能分析'}
         </button>
         <span className="muted" style={{ fontSize: 12 }}>
           基于错题类型与内容诊断薄弱点，给出学习方向与专项训练计划
@@ -146,10 +188,30 @@ export default function WrongsPage() {
         </>
       )}
 
-      {analysis && (
-        <div className="modal-overlay" onClick={() => setAnalysis(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>AI 智能分析报告</h2>
+      <AiDialog
+        open={!!analysis || aiLoading || !!streamingText}
+        onOpenChange={(open) => {
+          if (!open && !aiLoading) {
+            setAnalysis(null);
+            setStreamingText('');
+          }
+        }}
+        title="AI 智能分析报告"
+        actions={
+          analysis ? (
+            <>
+              <button className="btn secondary" onClick={() => runAnalysis(true)} disabled={aiLoading}>
+                {aiLoading ? '生成中…' : '🔄 重新生成'}
+              </button>
+              <button className="btn secondary" onClick={() => setAnalysis(null)}>
+                关闭
+              </button>
+            </>
+          ) : null
+        }
+      >
+        {analysis ? (
+          <>
             <p className="ai-summary">{analysis.summary}</p>
 
             <h3>薄弱点诊断</h3>
@@ -185,23 +247,32 @@ export default function WrongsPage() {
 
             <h3>学习方向与建议</h3>
             <p className="ai-advice">{analysis.overallAdvice}</p>
-
-            <button className="btn secondary" onClick={() => setAnalysis(null)}>
-              关闭
-            </button>
-          </div>
-        </div>
-      )}
+          </>
+        ) : (
+          <>
+            {streamingText ? (
+              <div className="ai-stream-md" ref={streamRef}>
+                <Streamdown>{streamingDisplay}</Streamdown>
+              </div>
+            ) : (
+              <div className="ai-stream-loading">
+                <span className="spinner" />
+                AI 正在分析你的错题…
+              </div>
+            )}
+          </>
+        )}
+      </AiDialog>
 
       {aiError && (
-        <div className="modal-overlay" onClick={() => setAiError('')}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p>分析失败：{aiError}</p>
-            <button className="btn secondary" onClick={() => setAiError('')}>
-              关闭
-            </button>
-          </div>
-        </div>
+        <AiDialog
+          open={!!aiError}
+          onOpenChange={(open) => { if (!open) setAiError(''); }}
+          title="分析失败"
+          actions={<button className="btn secondary" onClick={() => setAiError('')}>关闭</button>}
+        >
+          <p>分析失败：{aiError}</p>
+        </AiDialog>
       )}
     </>
   );

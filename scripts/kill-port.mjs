@@ -1,9 +1,16 @@
 import { execFileSync } from 'node:child_process';
 
-const PORTS = (process.env.PORTS ?? `${process.env.PORT ?? 3106},5173`)
-  .split(',')
+const CLI_PORTS = process.argv
+  .slice(2)
   .map((s) => Number(s.trim()))
   .filter((n) => Number.isInteger(n) && n > 0);
+
+const PORTS = CLI_PORTS.length
+  ? CLI_PORTS
+  : (process.env.PORTS ?? `${process.env.PORT ?? 3106},5173`)
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
 const SELF = new Set([process.pid, process.ppid]);
 
 function run(cmd, args) {
