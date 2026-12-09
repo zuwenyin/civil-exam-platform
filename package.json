@@ -1,0 +1,26 @@
+{
+  "name": "civil-exam-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10"
+  },
+  "packageManager": "pnpm@11.9.0",
+  "description": "考公考编真题服务平台：查看近十年各省市真题、在线作答、自动批改",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"pnpm --filter @cep/server dev\" \"pnpm --filter @cep/web dev\"",
+    "build": "pnpm --filter @cep/web build && pnpm --filter @cep/server build",
+    "start": "pnpm --filter @cep/server start",
+    "lint": "oxlint .",
+    "test": "vitest run",
+    "import": "pnpm --filter @cep/server run import"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "oxlint": "^1.12.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

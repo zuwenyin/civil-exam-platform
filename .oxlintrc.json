@@ -1,0 +1,19 @@
+{
+  "plugins": ["typescript", "react"],
+  "env": {
+    "browser": true,
+    "node": true,
+    "es2022": true
+  },
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "no-console": "off",
+    "no-unused-vars": "error",
+    "react/react-in-jsx-scope": "off",
+    "react/set-state-in-effect": "off"
+  },
+  "ignorePatterns": ["**/dist/**", "**/node_modules/**", "**/data/**"]
+}

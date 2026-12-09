@@ -1,0 +1,73 @@
+import { execFileSync } from 'node:child_process';
+
+const PORT = Number(process.env.PORT ?? 3100);
+const SELF = new Set([process.pid, process.ppid]);
+
+function run(cmd, args) {
+  return execFileSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+function winPids() {
+  const pids = new Set();
+  const out = run('netstat', ['-ano', '-p', 'TCP']);
+  for (const line of out.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 5) continue;
+    const [proto, local, , state, pid] = cols;
+    if (!/^TCP$/i.test(proto) || !/^LISTENING$/i.test(state)) continue;
+    if (!local.endsWith(`:${PORT}`)) continue;
+    const n = Number(pid);
+    if (Number.isInteger(n) && n > 0 && !SELF.has(n)) pids.add(n);
+  }
+  return [...pids];
+}
+
+function unixPids() {
+  for (const [cmd, args] of [
+    ['lsof', ['-ti', `:${PORT}`]],
+    ['fuser', ['-n', 'tcp', String(PORT)]],
+  ]) {
+    try {
+      const pids = run(cmd, args)
+        .split(/\s+/)
+        .map((s) => Number(s.replace(/^\D+/, '')))
+        .filter((n) => Number.isInteger(n) && n > 0 && !SELF.has(n));
+      if (pids.length) return [...new Set(pids)];
+    } catch {
+      // 命令不可用或端口空闲：继续尝试下一种方式
+    }
+  }
+  return [];
+}
+
+function kill(pid) {
+  if (process.platform === 'win32') {
+    run('taskkill', ['/PID', String(pid), '/F']);
+  } else {
+    process.kill(pid, 'SIGKILL');
+  }
+}
+
+let pids = [];
+try {
+  pids = process.platform === 'win32' ? winPids() : unixPids();
+} catch {
+  console.warn(`[kill-port] 无法检查 ${PORT} 端口，跳过清理`);
+}
+
+if (pids.length === 0) {
+  console.log(`[kill-port] ${PORT} 端口空闲`);
+} else {
+  for (const pid of pids) {
+    try {
+      kill(pid);
+      console.log(`[kill-port] 已结束占用 ${PORT} 端口的进程 ${pid}`);
+    } catch (err) {
+      console.warn(`[kill-port] 无法结束进程 ${pid}: ${err.message}`);
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
+}

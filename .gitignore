@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.log
+vitest-output.txt
+packages/server/data/*.json
+packages/server/data/*.db
+packages/server/data/*.db-shm
+packages/server/data/*.db-wal
+packages/server/data/legacy/
+.DS_Store

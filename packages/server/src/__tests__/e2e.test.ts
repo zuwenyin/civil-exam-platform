@@ -1,0 +1,213 @@
+import { createServer, type Server } from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Hono } from 'hono';
+import { createImageRoutes } from '../index.js';
+import { createRoutes } from '../routes.js';
+import { closeStore, createStore } from '../store.js';
+import type { Question } from '@cep/shared';
+
+/**
+ * e2e：真实 TCP（node:http + fetch）打通「组卷 → 作答 → 批改 → 错题 → 闯关」全链路。
+ * 与集成测试的区别：请求经过真实 HTTP 解析层，而非 Hono 内存 request。
+ */
+
+const fixtures: Question[] = [
+  {
+    id: '国考-2025-q1', paperId: '国考-2025', paperTitle: '国考-2025', province: '国考', year: 2025,
+    subject: '行测', module: '常识判断', type: 'single', stem: '单选题1', options: ['甲', '乙'], answer: ['A'], explanation: '解析1', points: 1,
+  },
+  {
+    id: '国考-2025-q2', paperId: '国考-2025', paperTitle: '国考-2025', province: '国考', year: 2025,
+    subject: '行测', module: '言语理解', type: 'multiple', stem: '多选题2', options: ['甲', '乙', '丙'], answer: ['A', 'C'], explanation: '解析2', points: 2,
+  },
+  {
+    id: '国考-2025-q3', paperId: '国考-2025', paperTitle: '国考-2025', province: '国考', year: 2025,
+    subject: '行测', module: '判断推理', type: 'judge', stem: '判断3', options: ['正确', '错误'], answer: ['B'], explanation: '解析3', points: 1,
+  },
+];
+
+let server: Server;
+let base: string;
+let dir: string;
+let imagesDir: string;
+let store: ReturnType<typeof createStore>;
+
+async function start(): Promise<void> {
+  dir = await mkdtemp(join(tmpdir(), 'cep-e2e-'));
+  imagesDir = join(dir, 'images');
+  await mkdir(imagesDir, { recursive: true });
+  await writeFile(join(imagesDir, 'a.webp'), Buffer.from([0x52, 0x49, 0x46, 0x46])); // RIFF 头即可
+  store = createStore(dir);
+  await store.writeSeed('国考-2025', fixtures, []);
+  const app: Hono = createRoutes(store);
+  app.route('/', createImageRoutes(imagesDir));
+
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const bodyChunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => bodyChunks.push(c));
+    req.on('end', () => {
+      const init: RequestInit = {
+        method: req.method ?? 'GET',
+        headers: req.headers as unknown as Record<string, string>,
+        body: bodyChunks.length ? Buffer.concat(bodyChunks).toString() : undefined,
+      };
+      Promise.resolve(app.fetch(new Request(`http://localhost${url.pathname}${url.search}`, init))).then((r) => {
+        res.statusCode = r.status;
+        r.headers.forEach((v, k) => res.setHeader(k, v));
+        r.text().then((t) => {
+          res.end(t);
+        });
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('no port');
+  base = `http://127.0.0.1:${addr.port}`;
+}
+
+async function stop(): Promise<void> {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  closeStore(store); // 关闭 SQLite 连接，避免 Windows 下临时目录被句柄占用（EBUSY）
+  await rm(dir, { recursive: true, force: true });
+}
+
+beforeAll(start);
+afterAll(stop);
+
+async function json(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
+  const res = await fetch(base + path, init);
+  return { status: res.status, body: await res.json() };
+}
+
+describe('e2e 全链路（真实 HTTP）', () => {
+  it('health → papers → paper detail → questions', async () => {
+    const health = await json('/api/health');
+    expect(health.status).toBe(200);
+    expect((health.body as { ok: boolean }).ok).toBe(true);
+
+    const papers = await json('/api/papers');
+    expect(papers.status).toBe(200);
+    expect((papers.body as { total: number }).total).toBe(1);
+
+    const detail = await json('/api/papers/%E5%9B%BD%E8%80%83-2025');
+    expect(detail.status).toBe(200);
+    expect((detail.body as { questions: unknown[] }).questions).toHaveLength(3);
+
+    const questions = await json('/api/questions?page=1&pageSize=10');
+    expect((questions.body as { total: number }).total).toBe(3);
+  });
+
+  it('组卷 → 全对提交 → 满分；错题自动归集；统计汇总', async () => {
+    const composed = await json('/api/papers/random', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ seed: 'e2e1', count: 3 }),
+    });
+    expect(composed.status).toBe(200);
+    const paper = composed.body as { questions: { id: string; answer: string[] }[] };
+    expect(paper.questions.length).toBe(3);
+
+    const answers: Record<string, string[]> = {};
+    for (const q of paper.questions) answers[q.id] = [...q.answer];
+    const graded = await json('/api/attempts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paperId: 'random-e2e1', answers, durationSec: 300, count: 3 }),
+    });
+    expect(graded.status).toBe(200);
+    expect((graded.body as { correctCount: number }).correctCount).toBe(3);
+
+    const wrongs = await json('/api/wrongs');
+    expect((wrongs.body as { total: number }).total).toBe(0);
+
+    const stats = await json('/api/stats');
+    const s = stats.body as { answered: number; correct: number; rate: number };
+    expect(s.answered).toBe(3);
+    expect(s.correct).toBe(3);
+    expect(s.rate).toBe(100);
+  });
+
+  it('答错 → 错题本出现该题；收藏增删', async () => {
+    const wrong = await json('/api/attempts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        paperId: '国考-2025',
+        answers: { '国考-2025-q1': ['B'], '国考-2025-q2': ['A'] },
+        durationSec: 60,
+      }),
+    });
+    expect(wrong.status).toBe(200);
+    expect((wrong.body as { score: number }).score).toBe(0);
+
+    const wrongs = await json('/api/wrongs');
+    const w = wrongs.body as { total: number; items: { question: { id: string }; wrongCount: number }[] };
+    expect(w.total).toBe(3); // q1 错、q2 漏选错、q3 未作答错
+    expect(w.items[0].wrongCount).toBe(1);
+
+    const favAdd = await json('/api/favorites', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ questionId: '国考-2025-q1' }),
+    });
+    expect(favAdd.status).toBe(200);
+    const favList = await json('/api/favorites');
+    expect((favList.body as { items: { id: string }[] }).items).toHaveLength(1);
+    const favDel = await json('/api/favorites/%E5%9B%BD%E8%80%83-2025-q1', { method: 'DELETE' });
+    expect(favDel.status).toBe(200);
+    const favAfter = await json('/api/favorites');
+    expect((favAfter.body as { items: unknown[] }).items).toHaveLength(0);
+  });
+
+  it('闯关：解锁推进 + 晋升职级', async () => {
+    const progress = await json('/api/progress');
+    expect((progress.body as unknown[]).length).toBe(1008);
+
+    const pass = await json('/api/levels/complete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: '0', correct: 7, total: 10 }),
+    });
+    expect((pass.body as { passed: boolean; unlocked: number }).passed).toBe(true);
+    expect((pass.body as { unlocked: number }).unlocked).toBe(1);
+
+    // 快速推进到见习职员最后一关
+    for (let i = 1; i <= 110; i++) {
+      const r = await json('/api/levels/complete', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key: String(i), correct: 10, total: 10 }),
+      });
+      expect((r.body as { unlocked: number }).unlocked).toBe(i + 1);
+    }
+    const last = await json('/api/levels/complete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: '111', correct: 12, total: 15 }),
+    });
+    expect((last.body as { newRankLabel?: string }).newRankLabel).toBe('科员');
+  });
+
+  it('静态图片端点：200 image/webp；路径穿越 400；不存在 404', async () => {
+    const ok = await fetch(base + '/api/images/a.webp');
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toBe('image/webp');
+    expect(ok.headers.get('cache-control')).toContain('max-age');
+
+    const traversal = await fetch(base + '/api/images/%2e%2e/%2e%2e/a.webp');
+    expect([400, 404]).toContain(traversal.status); // 穿越被拦（400 或找不到）
+
+    const missing = await fetch(base + '/api/images/不存在.webp');
+    expect(missing.status).toBe(404);
+  });
+
+  it('未知 API 路径返回 404（路由表完整性）', async () => {
+    const missing = await fetch(base + '/api/不存在');
+    expect(missing.status).toBe(404);
+  });
+});

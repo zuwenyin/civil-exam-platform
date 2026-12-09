@@ -1,0 +1,9 @@
+packages:
+  - 'packages/*'
+
+# 允许 esbuild 执行其构建脚本（rolldown-vite/vitest 依赖其二进制）
+onlyBuiltDependencies:
+  - esbuild
+
+allowBuilds:
+  esbuild: false

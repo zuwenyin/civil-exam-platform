@@ -1,0 +1,144 @@
+# 真题通 · 考公考编真题服务平台
+
+查看近十年各省市考公考编真题 → 在线作答 → 自动批改 → 逐题解析复盘。
+
+**当前题库：515 套真题（2008–2026 国考 + 各省省考/选调），58,885 道题行（去重后 27.5k 道独立题），346 份资料分析材料，覆盖 36 个省市考区**（源自开源题库 GongkaoNaoku / ERRRC-xingcezhenti，已转换并导入 SQLite `packages/server/data/civil-exam.db`）。
+
+## 技术栈
+
+| 层 | 选型 |
+| --- | --- |
+| 语言 | TypeScript（strict） |
+| 工程化 | pnpm workspace · oxlint · vitest |
+| 后端 | Hono + @hono/node-server（SQLite 存储，`node:sqlite` 内置模块） |
+| 打包 | rolldown（服务端 build.mjs）+ rolldown-vite（前端） |
+| 前端 | React 19 + react-router |
+
+## 目录结构
+
+```
+civil-exam-platform/
+├── package.json            # 根脚本：dev / build / lint / test / import
+├── pnpm-workspace.yaml
+├── tsconfig.base.json
+├── .oxlintrc.json          # oxlint 配置（typescript/react/reactHooks 插件）
+└── packages/
+    ├── shared/             # 前后端共享领域类型（纯类型包）
+    ├── server/             # API 服务（端口 3100）
+    │   ├── src/index.ts        # 启动入口
+    │   ├── src/routes.ts       # 路由
+    │   ├── src/store.ts        # SQLite 存储（Store 接口 + 旧 JSON 自动迁移）
+    │   ├── src/db/schema.ts     # 建表语句（换库时替换方言）
+    │   ├── src/db/queries.ts    # 全部 SQL 集中处（迁移 MySQL/PG 的唯一改动面）
+    │   ├── src/grading.ts      # 自动批改
+    │   ├── src/seed-data.ts    # 内置示例题
+    │   └── src/import-cli.ts   # 题库导入 CLI
+    └── web/                 # React 前端（端口 5173，代理 /api → 3100）
+        └── src/pages/          # 试卷中心 / 作答 / 结果 / 题库浏览 / 我的记录
+```
+
+## 环境要求
+
+| 工具 | 推荐版本 | 说明 |
+| --- | --- | --- |
+| Node.js | **>=22.12.0**（推荐 LTS 22.x/24.x） | 服务端用内置 `node:sqlite`（22.5+ 引入）；rolldown 工具链亦要求 22.12+；本机开发验证于 v24.20.0 |
+| pnpm | **>=10**（本仓库以 pnpm 11.9.0 验证，lockfileVersion 9.0） | 包管理器；可用 `corepack enable` 后 `corepack prepare pnpm@11.9.0 --activate` 固定版本 |
+
+未安装 pnpm 时：`npm i -g pnpm`，或启用 corepack 使用根 `package.json` 中的 `packageManager` 字段。
+
+## 存储与迁移
+
+- 当前存储：**SQLite**（`node:sqlite` 内置模块，零外部依赖），数据库文件 `packages/server/data/civil-exam.db`。
+- **旧 JSON 自动迁移**：首次启动检测到 `questions.json` / `materials.json` / `attempts.json` / `favorites.json` / `progress.json` 时，一次性导入 SQLite，原文件移入 `data/legacy/`（非破坏性，确认无误后可删）。
+- **迁移 MySQL / PostgreSQL 的口子**：
+  1. 路由层只依赖 `Store` 接口（`store.ts`），新增 `MysqlStore` / `PgStore` 实现同接口即可，路由零改动；
+  2. 全部 SQL 集中在 `src/db/queries.ts`，建表语句在 `src/db/schema.ts`，换库只改这两个文件（占位符 `?`→`$n`、UPSERT 语法、`rowid`→显式自增列，详见 queries.ts 头部清单）；
+  3. JSON 列（`options_json` / `answers_json` / `details_json`）为 TEXT + `JSON.parse`，三种库通用。
+
+## 快速开始
+
+```bash
+pnpm install          # 安装依赖
+pnpm dev              # 同时启动 API(3100) 与前端(5173)
+```
+
+打开 http://localhost:5173 即可使用。首次启动会自动把内置示例题写入 SQLite（`packages/server/data/civil-exam.db`）。
+
+其他命令：
+
+```bash
+pnpm lint             # oxlint 全仓检查
+pnpm build            # 前端 rolldown-vite 构建 + 服务端 rolldown 打包
+pnpm test             # vitest
+pnpm start            # 生产模式运行 API（node dist/index.js）
+```
+
+### 测试
+
+四层测试，共 62 个用例（`pnpm test` 一键运行，vitest 按 shared/server/web 三个 project 组织）：
+
+| 层级 | 文件 | 覆盖 |
+| --- | --- | --- |
+| 单元 | `packages/shared/src/__tests__/levels.test.ts` | `levelConfig` 关卡配置：职级晋升门槛、模块逐层解锁、题量与通过率随职级/关卡递增、关卡数=职级数×112 |
+| 单元 | `packages/server/src/__tests__/store.test.ts` | 存储层：试卷/题库读写与过滤分页、材料关联、收藏去重、错题归集（含未作答计错）、统计口径、组卷确定性（同 seed 同卷 mulberry32）、闯关解锁/晋升/非法 key |
+| 单元 | `packages/server/src/__tests__/migration.test.ts` | 旧 JSON → SQLite 一次性迁移：五类数据导入、原文件移入 legacy/、二次打开不重复导入、全新目录正常建库 |
+| 集成 | `packages/server/src/__tests__/routes.test.ts` | Hono 路由全端点：试卷/题库/作答判分（漏选不得分、random- 按 seed 还原）/错题/收藏/统计/闯关/组卷边界（count 钳制、空模块） |
+| 组件 | `packages/web/src/__tests__/StemView.test.tsx` | 题干富文本渲染：`{{img:路径}}` 图片标记、多图交替、未闭合标记按原样显示、选项文本渲染 |
+| E2E | `packages/server/src/__tests__/e2e.test.ts` | 真实 TCP（node:http + fetch）：健康检查→试卷→详情→题库→组卷→作答→错题→收藏→闯关晋升→图片端点（缓存头/路径穿越拦截/404）→未知路由 404 |
+
+```bash
+pnpm --filter @cep/server test   # 单独跑 server 包
+```
+
+## 题库数据格式与导入
+
+内置数据为按真实题型结构编写的示例题（常识/言语/数量/判断/资料分析，含材料与解析）。
+正式题库通过导入 JSON 替换，格式：
+
+```json
+[
+  {
+    "paperId": "江苏省-2022",
+    "province": "江苏省",
+    "year": 2022,
+    "subject": "行测",
+    "materials": [
+      { "id": "js-2022-m1", "title": "材料一", "text": "……" }
+    ],
+    "questions": [
+      {
+        "id": "js-2022-q1",
+        "module": "常识判断",
+        "type": "single | multiple | judge",
+        "stem": "题干……",
+        "options": ["A项", "B项", "C项", "D项"],
+        "answer": ["A"],
+        "explanation": "解析……",
+        "points": 1,
+        "materialId": "js-2022-m1"
+      }
+    ]
+  }
+]
+```
+
+导入：
+
+```bash
+pnpm import -- data/extra-papers.json
+```
+
+说明：`id` 可省略（自动生成）；判断题 `options` 自动补为 `["正确","错误"]`；多选答案为字母数组，须完全一致才得分。
+
+## API 一览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/papers` | 试卷列表（支持 province/year/keyword/page/pageSize 过滤与分页） |
+| GET | `/api/papers/:id` | 试卷详情（含全部题目与材料） |
+| GET | `/api/images/*` | 题目图片静态服务（题干中的 `{{img:路径}}` 标记由前端渲染） |
+| GET | `/api/questions` | 题库检索（province/year/module/type/keyword/page/pageSize） |
+| GET | `/api/modules` | 省市、模块、题型聚合 |
+| POST | `/api/attempts` | 提交作答并自动批改 |
+| GET | `/api/attempts` | 作答记录 |
