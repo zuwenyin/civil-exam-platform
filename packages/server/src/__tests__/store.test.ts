@@ -266,6 +266,81 @@ describe('智能组卷（确定性随机）', () => {
   });
 });
 
+describe('错题专项组卷（错题底 + 随机补齐）', () => {
+  /** u1 答错 q1（常识判断）、q2（言语理解），答对 q3 */
+  async function seedWrongs(store: ReturnType<typeof createStore>) {
+    await store.saveAttempt(
+      {
+        id: 'a1',
+        paperId: '国考-2025',
+        paperTitle: '国考-2025',
+        answers: {},
+        score: 1,
+        totalScore: 3,
+        correctCount: 1,
+        totalCount: 3,
+        durationSec: 60,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        details: [
+          { questionId: '国考-2025-q1', selected: ['B'], correct: false, answer: ['A'], stem: '', options: [], explanation: '', module: '常识判断' },
+          { questionId: '国考-2025-q2', selected: ['A'], correct: false, answer: ['A', 'C'], stem: '', options: [], explanation: '', module: '言语理解' },
+          { questionId: '国考-2025-q3', selected: ['A'], correct: true, answer: ['A'], stem: '', options: [], explanation: '', module: '常识判断' },
+        ],
+      },
+      'u1',
+    );
+  }
+
+  it('抽到的题优先来自本人错题；同 seed 同卷', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE, []);
+    await seedWrongs(store);
+
+    const a = await store.composeWrongPaper('w-seed', 'u1', 2);
+    expect(a).not.toBeNull();
+    expect(a?.id).toBe('wrong-w-seed');
+    expect(a?.title).toContain('错题专项训练');
+    const ids = new Set(a?.questions.map((x) => x.id));
+    expect(ids.has('国考-2025-q1')).toBe(true);
+    expect(ids.has('国考-2025-q2')).toBe(true);
+
+    const b = await store.composeWrongPaper('w-seed', 'u1', 2);
+    expect(b?.questions.map((x) => x.id)).toEqual(a?.questions.map((x) => x.id));
+  });
+
+  it('错题不足时从全题库补齐至目标题量；无错题返回 null；按用户隔离', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE, []);
+    // 仅 q1 一道错题 → count=3 需补齐 2 道非错题
+    await store.saveAttempt(
+      {
+        id: 'a1',
+        paperId: '国考-2025',
+        paperTitle: '国考-2025',
+        answers: {},
+        score: 0,
+        totalScore: 3,
+        correctCount: 2,
+        totalCount: 3,
+        durationSec: 60,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        details: [
+          { questionId: '国考-2025-q1', selected: ['B'], correct: false, answer: ['A'], stem: '', options: [], explanation: '', module: '常识判断' },
+          { questionId: '国考-2025-q2', selected: ['A', 'C'], correct: true, answer: ['A', 'C'], stem: '', options: [], explanation: '', module: '言语理解' },
+          { questionId: '国考-2025-q3', selected: ['A'], correct: true, answer: ['A'], stem: '', options: [], explanation: '', module: '常识判断' },
+        ],
+      },
+      'u1',
+    );
+
+    const paper = await store.composeWrongPaper('w2', 'u1', 3);
+    expect(paper?.questions).toHaveLength(3);
+    expect(paper?.questions.filter((x) => x.id === '国考-2025-q1')).toHaveLength(1); // 错题在卷且无重复
+    // u2 从未作答 → 无错题可组卷
+    expect(await store.composeWrongPaper('w2', 'u2', 3)).toBeNull();
+  });
+});
+
 describe('闯关进度（按用户隔离）', () => {
   it('初始状态：仅第 1 关解锁，共 1008 关', async () => {
     const store = await freshStore();

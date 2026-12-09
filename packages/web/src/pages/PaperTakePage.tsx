@@ -25,7 +25,12 @@ export default function PaperTakePage() {
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
 
   const isRandom = id?.startsWith('random-') ?? false;
-  const seed = id?.slice('random-'.length) ?? '';
+  const isWrong = id?.startsWith('wrong-') ?? false;
+  const seed = isWrong
+    ? id?.slice('wrong-'.length) ?? ''
+    : isRandom
+      ? id?.slice('random-'.length) ?? ''
+      : '';
   // 必须 memo：否则每次渲染都是新数组引用，useEffect 会无限重跑导致页面闪烁
   const modules = useMemo(() => (searchParams.get('modules') ?? '').split(',').filter(Boolean), [searchParams]);
   const count = Number(searchParams.get('count') ?? 120);
@@ -34,9 +39,11 @@ export default function PaperTakePage() {
     if (!id) return;
     // oxlint-disable-next-line react(set-state-in-effect) -- 切换试卷时重置加载态
     setLoading(true);
-    const load = isRandom
-      ? api.composePaper({ seed, modules, count })
-      : api.getPaper(encodeURIComponent(id));
+    const load = isWrong
+      ? api.composeWrongPaper({ seed, count })
+      : isRandom
+        ? api.composePaper({ seed, modules, count })
+        : api.getPaper(encodeURIComponent(id));
     load
       .then((p) => {
         setPaper(p);
@@ -46,7 +53,7 @@ export default function PaperTakePage() {
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
-  }, [id, isRandom, seed, modules, count]);
+  }, [id, isRandom, isWrong, seed, modules, count]);
 
   const answeredCount = useMemo(
     () => (paper ? paper.questions.filter((q) => (answers[q.id] ?? []).length > 0).length : 0),
@@ -85,7 +92,9 @@ export default function PaperTakePage() {
         paperId: paper.id,
         answers,
         durationSec: Math.round((Date.now() - startedAt) / 1000),
-        ...(isRandom ? { modules, count } : {}),
+        // random-/wrong- 试卷按 seed+count 还原同一份卷再批改
+        ...(isRandom || isWrong ? { count } : {}),
+        ...(isRandom ? { modules } : {}),
       });
       navigate(`/result/${attempt.id}`);
     } catch (e) {

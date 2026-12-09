@@ -312,6 +312,24 @@ select:focus, input:focus { border-color: var(--brand); }
 .chip.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .count-row { display: flex; align-items: center; gap: 12px; }
 .count-num { font-size: 22px; font-weight: 700; min-width: 48px; text-align: center; }
+.mode-tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+.mode-tabs button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 8px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.mode-tabs button.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.wrong-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wrong-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  background: var(--surface);
+}
 .module-bars { display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
 .module-bar { display: flex; align-items: center; gap: 12px; }
 .module-name { width: 84px; font-size: 14px; flex: none; }
@@ -432,3 +450,49 @@ table.attempts th { color: var(--ink-soft); font-weight: 600; }
 .user-chip { display: flex; align-items: center; gap: 8px; margin-left: 12px; flex-shrink: 0; }
 .user-name { font-size: 13px; color: var(--ink-soft); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn.small { padding: 4px 10px; font-size: 12px; }
+
+/* 自定义确认对话框（替代原生 confirm） */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: dialog-fade-in 0.16s ease;
+}
+@keyframes dialog-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.dialog {
+  width: 100%;
+  max-width: 400px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28);
+  padding: 26px 24px 20px;
+  text-align: center;
+  animation: dialog-pop-in 0.18s ease;
+}
+@keyframes dialog-pop-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.dialog-icon {
+  width: 52px; height: 52px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 24px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.dialog-icon.danger { background: var(--bad-soft); color: var(--bad); }
+.dialog-title { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: var(--ink); }
+.dialog-message { margin: 0 0 20px; font-size: 14px; line-height: 1.7; color: var(--ink-soft); }
+.dialog-actions { display: flex; gap: 10px; justify-content: center; }
+.dialog-actions .btn { min-width: 110px; }

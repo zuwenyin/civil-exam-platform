@@ -126,7 +126,7 @@ export interface GradeSubmission {
   paperId: PaperId;
   answers: Record<string, string[]>;
   durationSec: number;
-  /** 智能组卷还原参数（仅 random- 试卷需要） */
+  /** 智能组卷 / 错题专项还原参数（random- / wrong- 试卷需要） */
   modules?: string[];
   count?: number;
 }

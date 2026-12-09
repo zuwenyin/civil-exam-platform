@@ -127,6 +127,10 @@ export const api = {
   composePaper: (body: { seed?: string; modules?: string[]; count?: number }) =>
     request<PaperDetail>('/papers/random', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** 错题专项组卷（需登录：从本人错题抽题） */
+  composeWrongPaper: (body: { seed?: string; count?: number }) =>
+    request<PaperDetail>('/papers/random/wrong', { method: 'POST', body: JSON.stringify(body) }),
+
   getProgress: () => request<LevelStatus[]>('/progress'),
 
   completeLevel: (body: { key: string; correct: number; total: number }) =>

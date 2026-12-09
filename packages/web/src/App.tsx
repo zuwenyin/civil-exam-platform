@@ -13,6 +13,7 @@ import ComposePage from './pages/ComposePage.js';
 import LevelsPage from './pages/LevelsPage.js';
 import LevelPlayPage from './pages/LevelPlayPage.js';
 import LoginPage from './pages/LoginPage.js';
+import ConfirmDialog from './components/ConfirmDialog.js';
 
 const THEMES = [
   { id: 'light', label: '默认', icon: '☀' },
@@ -41,6 +42,7 @@ export default function App() {
   const [theme, setTheme] = useTheme();
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   // 启动时校验会话（Cookie 有效则直接进主界面）
   useEffect(() => {
@@ -51,11 +53,12 @@ export default function App() {
       .finally(() => setChecking(false));
   }, []);
 
-  async function logout() {
-    // 二次确认，避免误触直接退出
-    if (!window.confirm(`确定要退出登录吗？（${user?.username ?? ''}）`)) {
-      return;
-    }
+  function askLogout() {
+    setConfirmLogout(true);
+  }
+
+  async function doLogout() {
+    setConfirmLogout(false);
     await api.logout().catch(() => undefined);
     setUser(null);
   }
@@ -88,7 +91,7 @@ export default function App() {
           </nav>
           <div className="user-chip" title={`已登录：${user.username}`}>
             <span className="user-name">{user.username}</span>
-            <button className="btn ghost small" type="button" onClick={logout}>
+            <button className="btn ghost small" type="button" onClick={askLogout}>
               退出
             </button>
           </div>
@@ -123,6 +126,16 @@ export default function App() {
           <Route path="*" element={<div className="empty">页面不存在，<a href="/">返回试卷中心</a></div>} />
         </Routes>
       </main>
+      {confirmLogout && (
+        <ConfirmDialog
+          title="退出登录"
+          message={`确定要退出登录吗？当前账号（${user.username}）的作答记录与收藏均保留，重新登录即可继续。`}
+          confirmText="退出登录"
+          danger
+          onConfirm={doLogout}
+          onCancel={() => setConfirmLogout(false)}
+        />
+      )}
     </>
   );
 }

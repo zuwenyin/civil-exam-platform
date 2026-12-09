@@ -42,7 +42,7 @@ export default function PapersPage() {
   useEffect(() => {
     // oxlint-disable-next-line react(set-state-in-effect) -- 首屏加载
     load(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 首屏只加载一次
   }, []);
 
   function applyFilters() {

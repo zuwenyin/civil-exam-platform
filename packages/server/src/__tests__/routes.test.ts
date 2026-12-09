@@ -333,6 +333,50 @@ describe('POST /api/attempts 提交批改（需登录）', () => {
     expect(body.correctCount).toBe(2);
     expect(body.details.every((d) => d.correct)).toBe(true);
   });
+
+  it('wrong- 前缀试卷：需登录组卷，按 seed 从本人错题还原后批改', async () => {
+    const { app } = await freshApp();
+    const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    const cookie = await registerUser(app);
+
+    // 未登录直接组卷 → 401
+    const noAuth = await app.request('/api/papers/random/wrong', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ seed: 'abc', count: 2 }),
+    });
+    expect(noAuth.status).toBe(401);
+
+    // 先作答：q1、q2 答错，q3 答对 → 错题本仅 q1、q2
+    await authed(app, cookie, '/api/attempts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ paperId: '国考-2025', answers: { '国考-2025-q1': ['B'], '国考-2025-q2': ['A'], '国考-2025-q3': ['B'] }, durationSec: 10 }),
+    });
+    const composed = (await (
+      await authed(app, cookie, '/api/papers/random/wrong', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: json({ seed: 'abc', count: 2 }),
+      })
+    ).json()) as { id: string; questions: { id: string; answer: string[] }[] };
+    expect(composed.id).toBe('wrong-abc');
+    // count 下限钳到 10，题库仅 3 题 → 全卷 3 题：错题 q1/q2 必在，q3 为随机补齐
+    expect(composed.questions).toHaveLength(3);
+    expect(composed.questions.map((x) => x.id).sort()).toEqual(['国考-2025-q1', '国考-2025-q2', '国考-2025-q3']);
+
+    // 交卷：按 seed+count 还原同一份卷批改
+    const answers: Record<string, string[]> = {};
+    for (const item of composed.questions) answers[item.id] = [...item.answer];
+    const res = await authed(app, cookie, '/api/attempts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ paperId: composed.id, answers, durationSec: 120, count: 2 }),
+    });
+    const body = await res.json() as { correctCount: number };
+    expect(body.correctCount).toBe(3);
+  });
 });
 
 describe('作答记录 / 错题 / 收藏 / 统计（需登录）', () => {

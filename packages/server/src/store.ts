@@ -31,7 +31,6 @@ import { newToken, SESSION_DAYS } from './auth.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = join(here, '..', 'data');
-const DB_FILE = join(DATA_DIR, 'civil-exam.db');
 
 /** 登录前的存量数据归属的默认用户（不可登录，仅内部归属） */
 export const DEFAULT_USER_ID = 'local';
@@ -84,6 +83,8 @@ export interface Store {
   writeSeedMerge(paperId: string, questions: Question[], materials: MaterialRef[]): Promise<void>;
   /** 智能组卷：按模块确定性抽题（seed 决定题目组合，交卷后按 seed 还原批改） */
   composeRandomPaper(seed: string, modules: string[], count: number): Promise<PaperDetail | null>;
+  /** 错题专项组卷：以本人错题为底确定性抽题（错题不足时从全题库随机补齐） */
+  composeWrongPaper(seed: string, userId: string, count: number): Promise<PaperDetail | null>;
 
   // ---- 用户鉴权 ----
   createUser(username: string, passwordHash: string, salt: string): Promise<NewUser | null>;
@@ -620,6 +621,49 @@ export function createStore(dataDir = DATA_DIR): Store {
         id: `random-${seed}`,
         title,
         province: '智能组卷',
+        year: 2026,
+        subject: '行测',
+        questionCount: chosen.length,
+        materials: [...materialIds].map((id) => mats.get(id)).filter((m): m is MaterialRef => Boolean(m)),
+        questions: chosen,
+      };
+    },
+
+    async composeWrongPaper(seed, userId, count) {
+      // 1) 收集本人全部错题 id（跨试卷去重）
+      const attempts = await store.listAttempts(userId);
+      const wrongIds = new Set<string>();
+      for (const attempt of attempts) {
+        for (const d of attempt.details) {
+          if (!d.correct) wrongIds.add(d.questionId);
+        }
+      }
+      const wrongPool = allQuestions().filter((qu) => wrongIds.has(qu.id));
+      if (wrongPool.length === 0) return null;
+      // 2) 确定性洗牌：同 seed 同卷（便于交卷后按 seed 还原批改）
+      const rng = mulberry32(seed);
+      const shuffle = <T,>(arr: T[]): T[] => {
+        const a = [...arr];
+        for (let i = a.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          [a[i], a[j]] = [a[j], a[i]];
+        }
+        return a;
+      };
+      const pickedWrong = shuffle(wrongPool).slice(0, Math.min(count, wrongPool.length));
+      // 3) 错题不足时从全题库随机补齐（排除已抽错题，避免重复）
+      const restPool = allQuestions().filter((qu) => !wrongIds.has(qu.id));
+      const need = count - pickedWrong.length;
+      const pickedRest = need > 0 ? shuffle(restPool).slice(0, need) : [];
+      const chosen = [...pickedWrong, ...pickedRest];
+      if (chosen.length === 0) return null;
+      const materialIds = new Set(chosen.map((qu) => qu.materialId).filter(Boolean) as string[]);
+      const mats = materialsById();
+      const wrongModules = [...new Set(pickedWrong.map((qu) => qu.module))];
+      return {
+        id: `wrong-${seed}`,
+        title: `错题专项训练（${wrongModules.join(' / ') || '错题'}）`,
+        province: '错题专项',
         year: 2026,
         subject: '行测',
         questionCount: chosen.length,

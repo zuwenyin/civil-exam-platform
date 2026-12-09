@@ -16,7 +16,7 @@ import {
  * API 路由：
  * - 免登录（题库浏览）：GET /api/health /papers /papers/:id /questions /modules /papers/random
  * - 登录/注册：POST /api/auth/register /login /logout；GET /api/auth/me
- * - 需登录（按用户隔离）：POST /api/attempts；GET /api/attempts /wrongs /favorites /stats /progress；
+ * - 需登录（按用户隔离）：POST /api/attempts /papers/random/wrong；GET /api/attempts /wrongs /favorites /stats /progress；
  *   POST /api/favorites /levels/complete；DELETE /api/favorites/:questionId
  */
 
@@ -208,6 +208,17 @@ function validateCredentials(body: unknown): { username: string; password: strin
     return c.json(paper);
   });
 
+  // ---- 错题专项组卷（需登录：只从本人错题抽题，错题不足自动补齐） ----
+  app.post('/api/papers/random/wrong', auth, async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: '请求体须为 JSON 对象' }, 400);
+    const seed = String(body.seed ?? Math.random().toString(36).slice(2, 10));
+    const count = Math.min(200, Math.max(10, Number(body.count ?? 120)));
+    const paper = await store.composeWrongPaper(seed, c.get('user').id, count);
+    if (!paper) return c.json({ error: '错题本里暂无错题，先去做几套真题吧' }, 404);
+    return c.json(paper);
+  });
+
   // ---- 需登录：作答与个人数据（按用户隔离） ----
   app.post('/api/attempts', auth, async (c) => {
     const userId = c.get('user').id;
@@ -216,12 +227,20 @@ function validateCredentials(body: unknown): { username: string; password: strin
       return c.json({ error: '请求体须包含 paperId 与 answers' }, 400);
     }
     let paper = await store.getPaper(String(body.paperId));
-    // 智能组卷：按 seed 还原同一份卷再批改
+    // 智能组卷 / 错题专项：按 seed 还原同一份卷再批改（题量钳制须与组卷时一致，否则还原不出同一份卷）
+    const randCount = Math.min(200, Math.max(10, Number(body.count ?? 120)));
     if (!paper && String(body.paperId).startsWith('random-')) {
       paper = await store.composeRandomPaper(
         String(body.paperId).slice('random-'.length),
         Array.isArray(body.modules) ? (body.modules as string[]) : [],
-        Number(body.count ?? 120),
+        randCount,
+      );
+    }
+    if (!paper && String(body.paperId).startsWith('wrong-')) {
+      paper = await store.composeWrongPaper(
+        String(body.paperId).slice('wrong-'.length),
+        userId,
+        randCount,
       );
     }
     if (!paper) return c.json({ error: '试卷不存在' }, 404);
