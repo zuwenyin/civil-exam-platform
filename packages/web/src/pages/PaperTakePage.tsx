@@ -126,7 +126,7 @@ export default function PaperTakePage() {
           {materials.map((m) => (
             <div key={m.id} style={{ marginTop: 10 }}>
               <div className="muted">{m.title}</div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: 1.8, color: '#374151' }}>
+              <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: 1.8, color: 'var(--ink-mid)' }}>
                 {renderRich(m.text)}
               </div>
             </div>

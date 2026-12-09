@@ -58,10 +58,11 @@
 
 /* 暗黑 */
 [data-theme="dark"] {
+  color-scheme: dark; /* 原生控件（select 下拉等）跟随暗色渲染 */
   --bg: #0f172a;
   --card: #1e293b;
   --ink: #e2e8f0;
-  --ink-soft: #94a3b8;
+  --ink-soft: #a8b8ce; /* 次级文字提亮，保证 12-13px 小字可读 */
   --ink-mid: #cbd5e1;
   --brand: #60a5fa;
   --brand-soft: #1e3a5f;
