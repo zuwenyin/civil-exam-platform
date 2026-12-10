@@ -17,7 +17,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,11 +28,13 @@ const argOf = (name) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 // --data <dir> 可指向另一份数据目录（测试还原用，不必动本机库）
-const DATA = argOf('data') ?? join(ROOT, 'packages/server/data');
+const DATA = resolve(argOf('data') ?? join(ROOT, 'packages/server/data'));
 const APP_DB = join(DATA, 'civil-exam.db');
 const mb = (file) => (statSync(file).size / 1048576).toFixed(1);
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
 
 function restore(file) {
+  file = resolve(file); // pnpm 在 Windows 上会把 `D:\sync\x.db` 传成 `D:\\sync\\x.db`，resolve 顺手把重复分隔符也压平
   if (!existsSync(file)) throw new Error(`找不到快照：${file}`);
   // 先备好源文件并验完整性，确认没问题再动现有库 —— 否则校验失败时用户的库已经被改名了。
   // .gz 是 --gzip 的产物，直接解压到临时文件再用，别指望 SQLite 能读压缩包。
@@ -71,15 +73,36 @@ function restore(file) {
 
 function snapshot(out, gzip) {
   if (!existsSync(APP_DB)) throw new Error(`找不到库：${APP_DB}（先跑一次 pnpm dev 让示例题落库）`);
+  // VACUUM INTO 只会在已存在的目录里建文件，父目录不存在时报的是含糊的
+  // "unable to open database: D://sync//cep.db" ——先自己建目录，并用绝对路径避开 D:// 这种双斜杠。
+  out = resolve(out);
+  // 只给了目录（`--out D:\sync`）就当目录用，别把它当文件名删掉
+  if (existsSync(out) && statSync(out).isDirectory()) out = join(out, `civil-exam.db.${stamp()}`);
+  const parent = dirname(out);
+  if (!existsSync(parent)) {
+    try {
+      mkdirSync(parent, { recursive: true });
+    } catch (err) {
+      throw new Error(`无法创建输出目录：${parent}\n  ${err.message}`, { cause: err });
+    }
+  }
   // --gzip 且路径已带 .gz 时，raw 先写临时文件，再把压缩包放到用户指定的那个名字上
   const raw = gzip && out.endsWith('.gz') ? `${out}.raw-${Date.now()}` : out;
+  // VACUUM INTO 拒绝写已存在的文件（"output file already exists"），重复打卡同一路径得先清掉旧快照
+  rmSync(raw, { force: true });
   // 边读边写：readOnly 连接也能读到 WAL 里的最新内容，VACUUM INTO 会等一致性快照
   const db = new DatabaseSync(APP_DB, { readOnly: true });
   if (db.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') {
     db.close();
     throw new Error('源库 integrity_check 未通过，先排查再迁移（别把坏库搬过去）');
   }
-  db.exec(`VACUUM INTO '${raw.replace(/\\/g, '/').replace(/'/g, "''")}'`);
+  try {
+    db.exec(`VACUUM INTO '${raw.replace(/\\/g, '/').replace(/'/g, "''")}'`);
+  } catch (err) {
+    db.close();
+    rmSync(raw, { force: true });
+    throw new Error(`写不出快照：${raw}\n  检查该路径是否可写（U 盘写保护？目录被占用？盘符不存在？）\n  ${err.message}`, { cause: err });
+  }
   db.close();
 
   const snap = new DatabaseSync(raw, { readOnly: true });
@@ -90,7 +113,8 @@ function snapshot(out, gzip) {
   if (gzip) {
     const gz = out.endsWith('.gz') ? out : `${out}.gz`;
     writeFileSync(gz, gzipSync(readFileSync(raw), { level: 6 }));
-    if (raw !== out) rmSync(raw, { force: true });
+    // 要的就是那个小文件；130MB 的裸库留在 U 盘上纯属占地方
+    if (raw !== gz) rmSync(raw, { force: true });
     console.log(`快照已写出: ${gz}（压缩包）`);
     console.log(`  ${mb(gz)} MB | 题 ${c.q} | 材料 ${c.m} | 账号 ${c.u} | 作答 ${c.a}`);
     return;
