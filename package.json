@@ -15,7 +15,8 @@
     "start": "pnpm --filter @cep/server start",
     "lint": "oxlint .",
     "test": "vitest run",
-    "import:data": "pnpm --filter @cep/server run import:data"
+    "import:data": "pnpm --filter @cep/server run import:data",
+    "snapshot:db": "node scripts/snapshot-db.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

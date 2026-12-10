@@ -233,6 +233,38 @@ packages/server/data/patches/
 
 设置 `CEP_NO_DB_BACKUP=1` 可跳过备份（CI/测试用）。
 
+## 换机器同步数据（题库 + 账号 + 作答记录）
+
+**先说清一件事**：题库（59,069 题 / 534 卷）**从来不在 git 里**。新 clone 跑起来看到的 30 道题是内置示例题（`packages/server/src/seed-data.ts`），不是你的题库丢了，是这个仓库从一开始就只发代码、不发数据。`data/patches/*.json` 只修正内容（材料正文、绑定），**它补不了题**——实测空库跑补丁是 `unmatched: 8073`、零写入。
+
+所以要同步到另一台电脑，**搬的是那个 SQLite 文件**。别直接复制 `civil-exam.db`：库跑在 WAL 模式，运行中复制会拷到半截的 `.db` + `.wal`，轻则丢最近写入，重则整库损坏。用快照脚本：
+
+```bash
+# 旧机器：打快照（SQLite 自己事务性写出，不带 -wal/-shm）
+pnpm snapshot:db --out D:\sync\cep.db --gzip      # 130MB → 32.5MB，方便网盘/U 盘
+
+# 新机器：先 git pull（拿 code + images + patches），再还原
+pnpm install
+pnpm snapshot:db --restore D:\sync\cep.db         # 会自动把现有库改名备份，并清掉 -wal/-shm
+pnpm dev
+```
+
+参数是 `--out <路径>` / `--restore <路径>`，**不要写成 `-- out <路径>`**：pnpm 会把 `--` 原样传给脚本，脚本便认不出 `--out`，于是静默把快照写到默认位置 `packages/server/data/civil-exam.db.bak-snapshot-<时间戳>`（看着成功，其实没写到你想放的地方）。不装 pnpm 也可以直接 `node scripts/snapshot-db.mjs --out ...`。
+
+`restore` 直接吃 `--gzip` 出来的 `.gz`（自己解压到临时文件），`--out` 时原文件保留、`.gz` 是额外产物，两个都能拿去还原。校验顺序是先验快照、后动现有库：快照不是有效 SQLite 或 `integrity_check` 不过就直接报错退出，**现有库一个字节都不会动**（也不会留下半截的 `.bak-restore-*`）；验过了才把旧库改名成 `civil-exam.db.bak-restore-<时间戳>` 保留、写入新库、清掉残留的 `-wal`/`-shm`。
+
+**要搬什么、不用搬什么**：
+
+| 内容 | 走哪条路 | 大小 |
+| --- | --- | --- |
+| 题库 + 账号 + 作答 + 收藏 + 闯关进度 | `snapshot:db` 快照（同一个 SQLite 文件，全在里面） | 130MB / 32.5MB gzip |
+| 题目里的图片 | **已在 git**（`packages/server/data/images/`，39,692 个文件） | `git pull` 自带 87MB |
+| 材料正文与题→材料绑定修正 | **已在 git**（`data/patches/*.json`） | `git pull` 自带 1MB |
+
+实测整条链路：打快照 → 还原进空数据目录 → 起服务，卷数 534、题目 59,069、「资料分析」组卷 10 题 / 2 材料 / 裸题 0，`tk-` 内容引用的 1,980 张图片全部命中本地 `data/images`。
+
+> ⚠️ 快照里有 `users.password_hash` 与 `sessions.token`。走自己的 U 盘/私有网盘没问题，**别传公开仓库**。
+
 ## API 一览
 
 | 方法 | 路径 | 说明 |

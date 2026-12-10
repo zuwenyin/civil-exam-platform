@@ -70,7 +70,17 @@ async function main() {
     process.exit(1);
   }
 
-  const raw = JSON.parse(await readFile(file, 'utf8')) as ImportPaper[];
+  const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
+  if (!Array.isArray(parsed)) {
+    // 最常见的误用：把 data/patches/*.json 当成导入文件。补丁是服务启动时自动应用的，无需导入。
+    const looksLikePatch = typeof parsed === 'object' && parsed !== null && 'bindings' in parsed;
+    console.error(looksLikePatch
+      ? `${file} 是内容补丁（data/patches/），服务启动时会自动应用，不需要 import:data。`
+        + '\n重启 pnpm dev 即可；要搬题库请用 node scripts/snapshot-db.mjs。'
+      : `${file} 不是导入用的数组（顶层应为 [{ paperId, province, year, questions }]）。`);
+    process.exit(1);
+  }
+  const raw = parsed as ImportPaper[];
   const store = createStore();
 
   for (const paper of raw) {
