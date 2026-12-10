@@ -88,14 +88,14 @@ function snapshot(out, gzip) {
   }
   // --gzip 且路径已带 .gz 时，raw 先写临时文件，再把压缩包放到用户指定的那个名字上
   const raw = gzip && out.endsWith('.gz') ? `${out}.raw-${Date.now()}` : out;
-  // VACUUM INTO 拒绝写已存在的文件（"output file already exists"），重复打卡同一路径得先清掉旧快照
-  rmSync(raw, { force: true });
   // 边读边写：readOnly 连接也能读到 WAL 里的最新内容，VACUUM INTO 会等一致性快照
   const db = new DatabaseSync(APP_DB, { readOnly: true });
   if (db.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') {
     db.close();
     throw new Error('源库 integrity_check 未通过，先排查再迁移（别把坏库搬过去）');
   }
+  // 先验完源库再删旧快照：VACUUM INTO 拒绝写已存在的文件，但别为了重打而提前毁掉上一份好的
+  rmSync(raw, { force: true });
   try {
     db.exec(`VACUUM INTO '${raw.replace(/\\/g, '/').replace(/'/g, "''")}'`);
   } catch (err) {
