@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { StemView, OptionText } from '../components/StemView.js';
-import { levelConfig, levelTitle, RANKS, type PaperDetail, type Question } from '@cep/shared';
+import { levelConfig, levelTitle, LEVELS_PER_RANK, RANKS, type PaperDetail, type Question } from '@cep/shared';
 
 export default function LevelPlayPage() {
   const { key } = useParams();
@@ -17,8 +17,8 @@ export default function LevelPlayPage() {
 
   const keyNum = Number(key);
   const cfg = useMemo(() => {
-    const rankIndex = Math.floor(keyNum / 3);
-    const levelIndex = keyNum % 3;
+    const rankIndex = Math.floor(keyNum / LEVELS_PER_RANK);
+    const levelIndex = keyNum % LEVELS_PER_RANK;
     return rankIndex < RANKS.length ? levelConfig(rankIndex, levelIndex) : null;
   }, [keyNum]);
 

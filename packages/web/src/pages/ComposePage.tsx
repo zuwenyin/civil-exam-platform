@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { XINGCE_MODULES } from '@cep/shared';
 import { api } from '../api.js';
 
-const MODULES = ['常识判断', '言语理解', '数量关系', '判断推理', '资料分析'];
+const MODULES = XINGCE_MODULES;
 
 type Mode = 'modules' | 'wrong';
 

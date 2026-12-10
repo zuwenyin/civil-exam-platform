@@ -195,6 +195,8 @@ export const LEVELS_PER_RANK = 112;
 export const QUESTIONS_PER_LEVEL = 10;
 /** 通过线（正确率）下限 */
 export const PASS_RATE = 0.65;
+/** 行测模块全名（与题库 module 字段一致） */
+export const XINGCE_MODULES = ['政治理论', '常识判断', '言语理解与表达', '数量关系', '判断推理', '资料分析'];
 
 /** 关卡 id（全局序号，从 0 开始） */
 export type LevelKey = string;
@@ -237,16 +239,15 @@ function rankTier(levelIndex: number): number {
 
 /** 根据职级/关卡序号算配置：职级越高、职级内关数越靠后，模块越全、题量越大、通过线越高（由易到难） */
 export function levelConfig(rankIndex: number, levelIndex: number): LevelConfig {
-  const all = ['常识判断', '言语理解', '判断推理', '数量关系', '资料分析'];
   const tier = rankTier(levelIndex);
   const modules =
     tier === 0
       ? ['常识判断']
       : tier === 1
-        ? ['常识判断', '言语理解']
+        ? ['常识判断', '言语理解与表达']
         : tier === 2
-          ? ['常识判断', '言语理解', '判断推理', '数量关系']
-          : all;
+          ? ['常识判断', '言语理解与表达', '判断推理', '数量关系']
+          : XINGCE_MODULES;
   const count = tier <= 1 ? QUESTIONS_PER_LEVEL : QUESTIONS_PER_LEVEL + 5;
   const passRate = Math.min(0.8, PASS_RATE + tier * 0.05 + rankIndex * 0.015);
   return {

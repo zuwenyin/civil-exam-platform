@@ -20,10 +20,10 @@ describe('职级体系配置', () => {
   it('职级内每 28 关升一档：模块逐步变全', () => {
     expect(levelConfig(0, 0).modules).toEqual(['常识判断']);
     expect(levelConfig(0, 27).modules).toEqual(['常识判断']); // 第 1 档最后一关
-    expect(levelConfig(0, 28).modules).toEqual(['常识判断', '言语理解']); // 第 2 档
-    expect(levelConfig(0, 56).modules).toEqual(['常识判断', '言语理解', '判断推理', '数量关系']); // 第 3 档
-    expect(levelConfig(0, 84).modules).toHaveLength(5); // 第 4 档：全模块
-    expect(levelConfig(5, 100).modules).toHaveLength(5);
+    expect(levelConfig(0, 28).modules).toEqual(['常识判断', '言语理解与表达']); // 第 2 档
+    expect(levelConfig(0, 56).modules).toEqual(['常识判断', '言语理解与表达', '判断推理', '数量关系']); // 第 3 档
+    expect(levelConfig(0, 84).modules).toHaveLength(6); // 第 4 档：全模块
+    expect(levelConfig(5, 100).modules).toHaveLength(6);
   });
 
   it('题量随档位递增：前 56 关 10 题，之后 15 题', () => {
