@@ -1,7 +1,7 @@
 /**
  * 题库导入 CLI：
- *   pnpm import -- data/extra-papers.json
- *   pnpm import -- data/extra-papers.json --merge
+ *   pnpm import:data -- data/extra-papers.json
+ *   pnpm import:data -- data/extra-papers.json --merge
  *
  * 数据文件格式（数组，按试卷分组）：
  * [
@@ -66,7 +66,7 @@ async function main() {
   const merge = args.includes('--merge');
 
   if (!file) {
-    console.error('用法: pnpm import -- <data-file.json> [--merge]');
+    console.error('用法: pnpm import:data -- <data-file.json> [--merge]');
     process.exit(1);
   }
 

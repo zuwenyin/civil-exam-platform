@@ -112,7 +112,10 @@ pnpm lint             # oxlint 全仓检查
 pnpm build            # 前端 rolldown-vite 构建 + 服务端 rolldown 打包
 pnpm test             # vitest
 pnpm start            # 生产模式运行 API（node dist/index.js）
+pnpm import:data -- <data-file.json>   # 导入题库（见下文「题库数据格式与导入」）
 ```
+
+> 导入命令是 `import:data` 不是 `import` —— `pnpm import` 是 pnpm 自带的内置命令（用 `package-lock.json` 生成 lockfile，且会先删掉已有的 `pnpm-lock.yaml` 再报 `ERR_PNPM_LOCKFILE_NOT_FOUND`），同名脚本永远不会被执行。
 
 ### AI 智能分析（可选）
 
@@ -188,7 +191,7 @@ pnpm --filter @cep/server test   # 单独跑 server 包
 导入：
 
 ```bash
-pnpm import -- data/extra-papers.json
+pnpm import:data -- data/extra-papers.json
 ```
 
 说明：`id` 可省略（自动生成）；判断题 `options` 自动补为 `["正确","错误"]`；多选答案为字母数组，须完全一致才得分。
@@ -216,8 +219,8 @@ packages/server/data/patches/
 
 - **不会覆盖你已有的任何绑定**（`bindings` 只填空）；`rebindings` 是显式纠错，数量极少（本次 74 条，全是把早先错挂的 `M…` 材料改挂到正确材料）。
 - **只在真要写库时才备份**：一次 `VACUUM INTO` 出完整副本 `civil-exam.db.bak-patch-<时间戳>`（已 gitignore）。已是目标态时**零写入、零备份**——实测本机库启动耗时 ~110ms。
-- **题库还没导入也不报错**：补丁里指向的题在本库找不到就**逐条跳过**（有 `unmatched` 计数，日志会提示），命中多少补多少；等你 `pnpm import` 完重启，剩下的自动补上。
-- **重新导入某卷后能自愈**：`pnpm import`（不带 `--merge`）会删掉该卷题目重建，绑定随之丢失；下次启动的廉价比对发现漂移会自动补回，不需要你手动做什么。
+- **题库还没导入也不报错**：补丁里指向的题在本库找不到就**逐条跳过**（有 `unmatched` 计数，日志会提示），命中多少补多少；等你 `pnpm import:data` 完重启，剩下的自动补上。
+- **重新导入某卷后能自愈**：`pnpm import:data`（不带 `--merge`）会删掉该卷题目重建，绑定随之丢失；下次启动的廉价比对发现漂移会自动补回，不需要你手动做什么。
 
 ```bash
 # 无漂移（正常情况）：什么都不打印

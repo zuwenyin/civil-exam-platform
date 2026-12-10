@@ -149,7 +149,7 @@ describe('数据补丁 applyDataPatches', () => {
     store = createStore(d);
     expect(bindingsOf(d)).toEqual({ q1: 'tk-m1' });
 
-    // 模拟 pnpm import 非 --merge：删卷重建（材料被兜底清理、绑定为空）
+    // 模拟 pnpm import:data 非 --merge：删卷重建（材料被兜底清理、绑定为空）
     store.db.prepare('DELETE FROM questions WHERE id = ?').run('q1');
     store.db.prepare(
       `INSERT INTO questions (id, paper_id, paper_title, province, year, subject, module, type,

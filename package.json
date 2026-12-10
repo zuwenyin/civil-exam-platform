@@ -15,7 +15,7 @@
     "start": "pnpm --filter @cep/server start",
     "lint": "oxlint .",
     "test": "vitest run",
-    "import": "pnpm --filter @cep/server run import"
+    "import:data": "pnpm --filter @cep/server run import:data"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

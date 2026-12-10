@@ -3,7 +3,7 @@ import type { MaterialRef, Question } from '@cep/shared';
 /**
  * 种子真题数据。
  * 说明：为便于演示，题目为按真实考试题型结构编写的示例题（常识/言语/数量/判断/资料分析），
- * 答案与解析完整可用；真实题库可通过 `pnpm import` 导入 JSON 数据文件无缝替换，
+ * 答案与解析完整可用；真实题库可通过 `pnpm import:data` 导入 JSON 数据文件无缝替换，
  * 数据格式见 README「题库数据格式」一节。
  */
 

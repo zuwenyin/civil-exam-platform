@@ -13,7 +13,7 @@
  *   每条绑定/材料互为独立且幂等，部分命中不会造成半错配；没被任何命中绑定引用的材料不写入。
  * - 只在真的要写库时才 VACUUM INTO 一份完整备份（`.db.bak-patch-<ts>`，已被 gitignore）。
  *
- * 为什么不用「应用过就永久跳过」的标记：用户可能重新导入某份试卷（`pnpm import` 非 --merge 会
+ * 为什么不用「应用过就永久跳过」的标记：用户可能重新导入某份试卷（`pnpm import:data` 非 --merge 会
  * 删掉该卷题目重建），绑定会随之丢失。每次启动廉价比对一遍（毫秒级），发现漂移就补回来。
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
