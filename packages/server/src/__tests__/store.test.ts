@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Attempt, Question } from '@cep/shared';
+import { grade } from '../grading.js';
 import { closeStore, createStore } from '../store.js';
 
 let currentStore: ReturnType<typeof createStore> | undefined;
@@ -493,6 +494,84 @@ describe('writeSeedMerge 追加模式', () => {
     expect(detail?.questions.map((x) => x.id)).toEqual(['国考-2025-q1', '国考-2025-q2']);
     const all = await store.listQuestions({ page: 1, pageSize: 50 });
     expect(all.total).toBe(2);
+  });
+});
+
+describe('题库管理：按年份启停', () => {
+  it('listYearStats 按年份汇总总数与启用数', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 2), []);
+    await store.writeSeed('北京-2024', FIXTURE.slice(2, 4), []);
+    const stats = await store.listYearStats();
+    expect(stats).toEqual([
+      { year: 2025, total: 2, active: 2 },
+      { year: 2024, total: 2, active: 2 },
+    ]);
+  });
+
+  it('setYearActive(false) 让该年题目从试卷/题库/题池消失，改回 true 恢复', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 2), []);
+    await store.writeSeed('北京-2024', FIXTURE.slice(2, 4), []);
+
+    expect(await store.setYearActive(2025, false)).toBe(2);
+
+    // 出现在 listPapers 的卷少了一张
+    const papers = await store.listPapers();
+    expect(papers.items.map((p) => p.id)).toEqual(['北京-2024']);
+    // 详情为 null（等于 404）
+    expect(await store.getPaper('国考-2025')).toBeNull();
+    // 题库检索与计数同步
+    const listed = await store.listQuestions({ page: 1, pageSize: 50 });
+    expect(listed.total).toBe(2);
+    expect(listed.items.every((x) => x.year === 2024)).toBe(true);
+
+    // 统计里 active 归零
+    expect((await store.listYearStats())[0]).toEqual({ year: 2025, total: 2, active: 0 });
+
+    expect(await store.setYearActive(2025, true)).toBe(2);
+    expect((await store.listPapers()).items.map((p) => p.id).sort()).toEqual(['北京-2024', '国考-2025']);
+    expect((await store.listQuestions({ page: 1, pageSize: 50 })).total).toBe(4);
+  });
+
+  it('重复停用幂等：结果不变，返回的仍是该年题数', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 2), []);
+    expect(await store.setYearActive(2025, false)).toBe(2);
+    // SQLite 的 changes 统计的是命中行数，不是「值真的变了」的行数
+    expect(await store.setYearActive(2025, false)).toBe(2);
+    expect((await store.listYearStats())[0]).toEqual({ year: 2025, total: 2, active: 0 });
+  });
+
+  it('重新导入同一份卷不会把停用的题目悄悄复活', async () => {
+    const store = await freshStore();
+    const paper = FIXTURE.slice(0, 2);
+    await store.writeSeed('国考-2025', paper, []);
+    await store.setYearActive(2025, false);
+    expect((await store.listYearStats())[0]).toEqual({ year: 2025, total: 2, active: 0 });
+
+    // import:data 走 writeSeed（删了重建）：停用状态跟着题走
+    await store.writeSeed('国考-2025', paper, []);
+    expect((await store.listYearStats())[0]).toEqual({ year: 2025, total: 2, active: 0 });
+
+    // --merge 走 writeSeedMerge（纯 INSERT，只追加新题）：原来的停用不受影响
+    await store.writeSeedMerge('国考-2025', [q({ id: '国考-2025-q3', module: '常识判断' })], []);
+    expect((await store.listYearStats())[0]).toEqual({ year: 2025, total: 3, active: 1 });
+  });
+
+  it('停用不影响已提交的作答记录（历史成绩仍可回看）', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 2), []);
+    const paper = (await store.getPaper('国考-2025'))!;
+    const attempt = grade(
+      { paperId: paper.id, answers: { '国考-2025-q1': ['A'] }, durationSec: 30 },
+      paper,
+    );
+    await store.saveAttempt(attempt, 'u1');
+    await store.setYearActive(2025, false);
+    const [saved] = await store.listAttempts('u1');
+    expect(saved.id).toBe(attempt.id);
+    expect(saved.score).toBeGreaterThan(0);
   });
 });
 

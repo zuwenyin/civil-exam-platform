@@ -572,3 +572,110 @@ describe('POST /api/papers/random 组卷（免登录）', () => {
     expect(body.questions.length).toBe(4);
   });
 });
+
+describe('题库管理（按年份批量启停）', () => {
+  const withAdminEnv = async (admins: string) => {
+    const prev = process.env.CEP_ADMIN_USERS;
+    process.env.CEP_ADMIN_USERS = admins;
+    const { app } = await freshApp();
+    return {
+      app,
+      restore: () => {
+        if (prev === undefined) delete process.env.CEP_ADMIN_USERS;
+        else process.env.CEP_ADMIN_USERS = prev;
+      },
+    };
+  };
+
+  it('未登录 → 401；非管理员 → 403', async () => {
+    const { app, restore } = await withAdminEnv('root');
+    const anon = await app.request('/api/admin/years');
+    expect(anon.status).toBe(401);
+
+    const cookie = await registerUser(app, 'plain-user');
+    const forbidden = await authed(app, cookie, '/api/admin/years');
+    expect(forbidden.status).toBe(403);
+    const forbiddenPost = await authed(app, cookie, '/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ year: 2025, active: false }),
+    });
+    expect(forbiddenPost.status).toBe(403);
+    restore();
+  });
+
+  it('管理员拿到年份统计；启停后题目从试卷/题库/组卷中消失', async () => {
+    const { app, restore } = await withAdminEnv('root');
+    const store = (app as unknown as { store: ReturnType<typeof createStore> }).store;
+    await store.writeSeed('国考-2025', FIXTURE.slice(0, 3), []);
+    await store.writeSeed('北京-2024', [FIXTURE[3]], []);
+    const cookie = await registerUser(app, 'root');
+
+    const me = await (await authed(app, cookie, '/api/auth/me')).json() as { admin: boolean };
+    expect(me.admin).toBe(true);
+
+    const stats = await (await authed(app, cookie, '/api/admin/years')).json() as {
+      items: { year: number; total: number; active: number }[];
+    };
+    expect(stats.items).toEqual([
+      { year: 2025, total: 3, active: 3 },
+      { year: 2024, total: 1, active: 1 },
+    ]);
+
+    const off = await authed(app, cookie, '/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ year: 2025, active: false }),
+    });
+    expect(off.status).toBe(200);
+    expect((await off.json() as { changed: number }).changed).toBe(3);
+
+    // 试卷列表不再有 2025
+    const papers = await (await app.request('/api/papers')).json() as { items: { id: string }[] };
+    expect(papers.items.map((p) => p.id)).toEqual(['北京-2024']);
+    // 试卷详情 404
+    const detail = await app.request('/api/papers/国考-2025');
+    expect(detail.status).toBe(404);
+    // 题库检索不再返回 2025 的题
+    const questions = await (await app.request('/api/questions')).json() as { total: number; items: { year: number }[] };
+    expect(questions.total).toBe(1);
+    expect(questions.items.every((x) => x.year === 2024)).toBe(true);
+    // 组卷题池也排除
+    const composed = await (await app.request('/api/papers/random', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ seed: 'k', modules: [], count: 10 }),
+    })).json() as { questions: { year: number }[] };
+    expect(composed.questions.length).toBe(1);
+    expect(composed.questions[0].year).toBe(2024);
+
+    // 重新启用后恢复
+    const on = await authed(app, cookie, '/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ year: 2025, active: true }),
+    });
+    expect((await on.json() as { changed: number }).changed).toBe(3);
+    const back = await (await app.request('/api/papers')).json() as { items: { id: string }[] };
+    expect(back.items.map((p) => p.id).sort()).toEqual(['北京-2024', '国考-2025']);
+    restore();
+  });
+
+  it('year 非整数 → 400；缺字段 → 400', async () => {
+    const { app, restore } = await withAdminEnv('root');
+    const cookie = await registerUser(app, 'root');
+    const badType = await authed(app, cookie, '/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ year: '2025-ab', active: true }),
+    });
+    expect(badType.status).toBe(400);
+    const missing = await authed(app, cookie, '/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: json({ year: 2025 }),
+    });
+    expect(missing.status).toBe(400);
+    restore();
+  });
+});

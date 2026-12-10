@@ -35,6 +35,10 @@ let dir: string;
 let imagesDir: string;
 let store: ReturnType<typeof createStore>;
 let cookie = ''; // 会话 Cookie（e2e-user）
+let adminCookie = ''; // 会话 Cookie（admin，在 CEP_ADMIN_USERS 名单内）
+
+// 题库管理端点要求管理员：把 admin 加进名单（路由在 createRoutes 时才读这个变量）
+process.env.CEP_ADMIN_USERS = 'admin';
 
 async function start(): Promise<void> {
   dir = await mkdtemp(join(tmpdir(), 'cep-e2e-'));
@@ -79,6 +83,16 @@ async function start(): Promise<void> {
   expect(reg.status).toBe(200);
   cookie = (reg.headers.get('set-cookie') ?? '').split(';')[0];
   expect(cookie).toBeTruthy();
+
+  // 管理员会话（CEP_ADMIN_USERS=admin）
+  const adm = await fetch(base + '/api/auth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'secret123' }),
+  });
+  expect(adm.status).toBe(200);
+  adminCookie = (adm.headers.get('set-cookie') ?? '').split(';')[0];
+  expect(adminCookie).toBeTruthy();
 }
 
 async function stop(): Promise<void> {
@@ -225,5 +239,53 @@ describe('e2e 全链路（真实 HTTP + 登录会话）', () => {
   it('未知 API 路径返回 404（路由表完整性）', async () => {
     const missing = await fetch(base + '/api/不存在');
     expect(missing.status).toBe(404);
+  });
+
+  it('题库管理：非管理员 403 → 按年份停用后试卷/题库同步消失 → 启用复原', async () => {
+    const deny = await authed('/api/admin/years');
+    expect(deny.status).toBe(403);
+
+    const anon = await fetch(base + '/api/admin/years');
+    expect(anon.status).toBe(401);
+
+    const before = await json('/api/admin/years', { headers: { cookie: adminCookie } });
+    expect(before.status).toBe(200);
+    const stats = (before.body as { items: { year: number; total: number; active: number }[] }).items;
+    expect(stats).toEqual([{ year: 2025, total: 3, active: 3 }]);
+
+    const off = await json('/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ year: 2025, active: false }),
+    });
+    expect(off.status).toBe(200);
+    expect((off.body as { changed: number }).changed).toBe(3);
+
+    // 停用后：试卷列表、题库、组卷题池全部看不到这批题
+    expect(((await json('/api/papers')).body as { total: number }).total).toBe(0);
+    expect(((await json('/api/questions?page=1&pageSize=10')).body as { total: number }).total).toBe(0);
+    expect((await json('/api/papers/%E5%9B%BD%E8%80%83-2025')).status).toBe(404);
+
+    const afterOff = await json('/api/admin/years', { headers: { cookie: adminCookie } });
+    expect((afterOff.body as { items: { total: number; active: number }[] }).items[0]).toMatchObject({ total: 3, active: 0 });
+
+    const on = await json('/api/admin/years/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ year: 2025, active: true }),
+    });
+    expect((on.body as { active: boolean }).active).toBe(true);
+    expect(((await json('/api/papers')).body as { total: number }).total).toBe(1);
+    expect(((await json('/api/questions?page=1&pageSize=10')).body as { total: number }).total).toBe(3);
+  });
+
+  it('题库管理：非法参数 400', async () => {
+    const h = { 'content-type': 'application/json', cookie: adminCookie };
+    const bad = await json('/api/admin/years/active', { method: 'POST', headers: h, body: JSON.stringify({ year: 'abc', active: true }) });
+    expect(bad.status).toBe(400);
+    const missing = await json('/api/admin/years/active', { method: 'POST', headers: h, body: JSON.stringify({ year: 2025 }) });
+    expect(missing.status).toBe(400);
+    const notObj = await json('/api/admin/years/active', { method: 'POST', headers: h, body: JSON.stringify([2025]) });
+    expect(notObj.status).toBe(400);
   });
 });

@@ -174,8 +174,16 @@ export interface QuestionFilter {
   pageSize?: number;
 }
 
-// ---- 闯关模式（多邻国式晋升） ----
+/** 题库管理：按年份的题量与启用情况 */
+export interface YearStat {
+  year: number;
+  /** 该年份总题数 */
+  total: number;
+  /** 其中已启用的题数 */
+  active: number;
+}
 
+// ---- 闯关模式（多邻国式晋升） ----
 /** 职级阶梯：从基层到高层，逐关解锁 */
 export const RANKS = [
   '见习职员',

@@ -8,7 +8,7 @@
  * 安全边界（「不影响别人现有数据」的全部理由）：
  * - materials 只 upsert `tk-` 前缀（补丁自己带来的），不碰历史材料；
  * - bindings 只写 `material_id IS NULL` 的行 —— 别人已有的绑定绝不会被覆盖；
- * - 只有补丁显式列出的 rebindings 才会覆盖既有绑定（人工核对过的纠错）；
+ * - 只有补丁显式列出的 rebindings 才会覆盖既有绑定（人工核对过的纠错）；值为 null 即解绑。
  * - 补丁里指向的题在本库不存在时**逐条跳过**（题库未导入、或题 id 与上游不同），不整份放弃：
  *   每条绑定/材料互为独立且幂等，部分命中不会造成半错配；没被任何命中绑定引用的材料不写入。
  * - 只在真的要写库时才 VACUUM INTO 一份完整备份（`.db.bak-patch-<ts>`，已被 gitignore）。
@@ -27,8 +27,8 @@ export interface DataPatchFile {
   materials?: { id: string; title: string; text: string }[];
   /** [questionId, materialId]，仅在 material_id 为空时写入 */
   bindings?: [string, string][];
-  /** [questionId, materialId]，显式覆盖既有绑定 */
-  rebindings?: [string, string][];
+  /** [questionId, materialId 或 null]，显式覆盖既有绑定；null 表示解绑（题干自带材料/错配） */
+  rebindings?: [string, string | null][];
 }
 
 export interface DataPatchResult {
@@ -60,8 +60,8 @@ interface PlannedPatch {
   patch: DataPatchFile;
   /** 可以写入的题→材料（仅在原值为空时写） */
   fill: [string, string][];
-  /** 需要覆盖的题→材料 */
-  force: [string, string][];
+  /** 需要覆盖的题→材料（null 表示解绑） */
+  force: [string, string | null][];
   /** 需要写/更新的材料（只含 tk- 前缀） */
   materials: { id: string; title: string; text: string }[];
   missing: number;
@@ -70,7 +70,7 @@ interface PlannedPatch {
 function planPatch(db: DatabaseSync, patch: DataPatchFile): PlannedPatch {
   const materialOf = db.prepare('SELECT material_id FROM questions WHERE id = ?');
   const fill: [string, string][] = [];
-  const force: [string, string][] = [];
+  const force: [string, string | null][] = [];
   let missing = 0;
 
   for (const [qid, mid] of patch.bindings ?? []) {
@@ -88,7 +88,9 @@ function planPatch(db: DatabaseSync, patch: DataPatchFile): PlannedPatch {
   const hasBindings = (patch.bindings?.length ?? 0) + (patch.rebindings?.length ?? 0) > 0;
   // 有绑定段时只写「真的被这些绑定用到」的材料：题守恒（题 id 漂移导致某些绑定命中不了）时
   // 不会留下没人引用的孤儿材料；纯材料补丁（没有绑定段）则全量写入。
-  const referenced = new Set<string>(hasBindings ? [...fill, ...force].map(([, mid]) => mid) : []);
+  const referenced = new Set<string>(
+    hasBindings ? [...fill, ...force].map(([, mid]) => mid).filter((m): m is string => m != null) : [],
+  );
   const materials = (patch.materials ?? []).filter((m) => {
     if (!m.id.startsWith('tk-') || !m.text) return false;
     if (hasBindings && !referenced.has(m.id)) return false;

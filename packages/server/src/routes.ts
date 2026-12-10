@@ -78,6 +78,21 @@ export function createRoutes(store: Store): Hono<{ Variables: { user: AuthUser }
   };
   const auth = requireAuth;
 
+  /**
+   * 题库管理权限：题库全体用户共享，批量启停影响所有人，所以只放给管理名单。
+   * 名单来自 CEP_ADMIN_USERS（逗号分隔，默认 admin）——没有独立的角色表，
+   * 改名单要重启服务；要做角色管理再升级成 users 表的 is_admin 列。
+   */
+  const adminUsers = (process.env.CEP_ADMIN_USERS ?? 'admin')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const isAdmin = (username: string): boolean => adminUsers.includes(username);
+  const requireAdmin: MiddlewareHandler = async (c, next) => {
+    if (!isAdmin(c.get('user').username)) return c.json({ error: '需要管理员权限' }, 403);
+    await next();
+  };
+
 /** 校验注册/登录表单（用户名 2-32 位，密码 >= 6 位） */
 function validateCredentials(body: unknown): { username: string; password: string } | { error: string } {
   if (!body || typeof body !== 'object') return { error: '请求体须为 JSON 对象' };
@@ -109,7 +124,7 @@ function validateCredentials(body: unknown): { username: string; password: strin
     if (!user) return c.json({ error: '用户名已被占用' }, 409);
     const session = await store.createSession(user.id);
     c.header('Set-Cookie', sessionCookie(session.token));
-    return c.json({ user: { id: user.id, username: user.username } });
+    return c.json({ user: { id: user.id, username: user.username }, admin: isAdmin(user.username) });
   });
 
   app.post('/api/auth/login', async (c) => {
@@ -124,7 +139,7 @@ function validateCredentials(body: unknown): { username: string; password: strin
     }
     const session = await store.createSession(record.id);
     c.header('Set-Cookie', sessionCookie(session.token));
-    return c.json({ user: { id: record.id, username } });
+    return c.json({ user: { id: record.id, username }, admin: isAdmin(username) });
   });
 
   app.post('/api/auth/logout', async (c) => {
@@ -135,7 +150,7 @@ function validateCredentials(body: unknown): { username: string; password: strin
   });
 
   app.get('/api/auth/me', auth, (c) =>
-    c.json({ user: c.get('user') }),
+    c.json({ user: c.get('user'), admin: isAdmin(c.get('user').username) }),
   );
 
   // ---- 免登录题库 ----
@@ -399,6 +414,22 @@ function validateCredentials(body: unknown): { username: string; password: strin
   app.delete('/api/favorites/:questionId', auth, async (c) => {
     await store.removeFavorite(c.req.param('questionId'), c.get('user').id);
     return c.json({ ok: true });
+  });
+
+  // ---- 题库管理（需登录 + 管理名单；按年份批量启停） ----
+  app.get('/api/admin/years', auth, requireAdmin, async (c) =>
+    c.json({ items: await store.listYearStats() }),
+  );
+
+  app.post('/api/admin/years/active', auth, requireAdmin, async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || !('year' in body) || !('active' in body)) {
+      return c.json({ error: '请求体须包含 year 与 active' }, 400);
+    }
+    const year = Number(body.year);
+    if (!Number.isInteger(year)) return c.json({ error: 'year 须为整数年份' }, 400);
+    const changed = await store.setYearActive(year, Boolean(body.active));
+    return c.json({ ok: true, year, active: Boolean(body.active), changed });
   });
 
   // ---- 模块统计（弱项诊断，仅本人） ----

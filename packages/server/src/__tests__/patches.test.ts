@@ -183,6 +183,21 @@ describe('数据补丁 applyDataPatches', () => {
     expect(store.dataPatch.rebindings).toBe(1);
   });
 
+  it('rebindings 值为 null 即解绑（错配纠正），不写材料', async () => {
+    const d = await setup([{ id: 'p1', rebindings: [['q1', null], ['q2', null]] }],
+      [{ id: 'q1', materialId: 'M-wrong' }, { id: 'q2', materialId: 'M-wrong' }]);
+    store = createStore(d);
+    expect(bindingsOf(d)).toEqual({ q1: null, q2: null });
+    expect(store.dataPatch.rebindings).toBe(2);
+    expect(materialIds(d)).toEqual([]);
+    closeStore(store);
+
+    // 已是 null 则不重复写入（幂等）
+    store = createStore(d);
+    expect(store.dataPatch.applied).toEqual([]);
+    expect(store.dataPatch.backup).toBeNull();
+  });
+
   it('部分命中：缺失的题跳过，命中的照补（耐题 id 漂移），孤儿材料不写入', async () => {
     const d = await setup([{
       id: 'p1',

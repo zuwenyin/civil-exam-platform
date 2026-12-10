@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS questions (
   options_json TEXT NOT NULL,
   answer_json TEXT NOT NULL,
   explanation TEXT NOT NULL,
-  points      REAL NOT NULL
+  points      REAL NOT NULL,
+  -- 题库管理：1=启用（参与组卷/浏览），0=停用（仅后台可见）
+  active      INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_questions_paper ON questions(paper_id);
 CREATE INDEX IF NOT EXISTS idx_questions_filter ON questions(province, year, module, type);
@@ -98,6 +100,14 @@ function ensureUserIndexes(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_attempts_user ON attempts(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_favorites_added ON favorites(user_id, added_at);
   `);
+}
+
+/** 题库管理：旧库补 active 列（旧题一律视为启用，行为不变） */
+export function migrateQuestionActive(db: DatabaseSync): void {
+  const has = (db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some(
+    (c) => c.name === 'active',
+  );
+  if (!has) db.exec('ALTER TABLE questions ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
 }
 
 /**

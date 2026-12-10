@@ -204,7 +204,9 @@ pnpm import:data -- data/extra-papers.json
 
 ```
 packages/server/data/patches/
-└── 001-material-analysis-bindings.json   # 文件名前缀 = 应用顺序
+├── 001-material-analysis-bindings.json     # 文件名前缀 = 应用顺序
+├── 002-verbatim-material-bindings.json     # 言语理解整段错挂 → 按原文逐段对齐
+└── 003-dedupe-legacy-material-copies.json  # 收敛遗留的重复材料副本
 ```
 
 服务启动时（`createStore` 内）自动对齐，**幂等、只补不改**：
@@ -213,11 +215,11 @@ packages/server/data/patches/
 | --- | --- | --- |
 | `materials[]` | 写入/更新材料正文 | 只处理 `tk-` 前缀（补丁自带），历史材料一行不碰 |
 | `bindings[]` | `[题id, 材料id]` 补绑定 | 只写 `material_id IS NULL` 的行，**已有绑定绝不覆盖** |
-| `rebindings[]` | `[题id, 材料id]` 纠错覆盖 | 仅人工核对过的错配才用；当前值已正确则跳过 |
+| `rebindings[]` | `[题id, 材料id \| null]` 纠错覆盖 | 仅人工核对过的错配才用；值为 `null` 即**解绑**（题干自带材料）；当前值已正确则跳过 |
 
 对你现有数据的影响：
 
-- **不会覆盖你已有的任何绑定**（`bindings` 只填空）；`rebindings` 是显式纠错，数量极少（本次 74 条，全是把早先错挂的 `M…` 材料改挂到正确材料）。
+- **不会覆盖你已有的任何绑定**（`bindings` 只填空）；`rebindings` 是显式纠错：001 里 74 条把早先错挂的 `M…` 材料改挂到正确材料，002 里 1283 条重挂 + 4447 条**解绑**（言语理解的整段文章曾被整卷共用一个材料，导致第 6 题起看到的是文章 A、问的却是题干自带材料 B），003 里 22 条把仍挂在旧材料副本上的题收敛到同文 `tk-` 材料。
 - **只在真要写库时才备份**：一次 `VACUUM INTO` 出完整副本 `civil-exam.db.bak-patch-<时间戳>`（已 gitignore）。已是目标态时**零写入、零备份**——实测本机库启动耗时 ~110ms。
 - **题库还没导入也不报错**：补丁里指向的题在本库找不到就**逐条跳过**（有 `unmatched` 计数，日志会提示），命中多少补多少；等你 `pnpm import:data` 完重启，剩下的自动补上。
 - **重新导入某卷后能自愈**：`pnpm import:data`（不带 `--merge`）会删掉该卷题目重建，绑定随之丢失；下次启动的廉价比对发现漂移会自动补回，不需要你手动做什么。
@@ -229,7 +231,7 @@ packages/server/data/patches/
 [data-patch] 写库前已备份: .../civil-exam.db.bak-patch-1796880986422
 ```
 
-**新增一份补丁**：改完本机库后跑 `node scripts/export-data-patch.mjs --out packages/server/data/patches/002-xxx.json`（`--base <旧库>` 可对比旧库，自动分成 `bindings` / `rebindings`），把生成的 JSON 提交即可。补丁只放**内容**，不放用户数据。
+**新增一份补丁**：改完本机库后跑 `node scripts/export-data-patch.mjs --out packages/server/data/patches/004-xxx.json`（`--base <旧库>` 可对比旧库，自动分成 `bindings` / `rebindings`），把生成的 JSON 提交即可。补丁只放**内容**，不放用户数据。要**解绑**（题错了、题干自带材料）时，把该题的 `rebindings` 值写成 `null`。
 
 设置 `CEP_NO_DB_BACKUP=1` 可跳过备份（CI/测试用）。
 
@@ -259,11 +261,21 @@ pnpm dev
 | --- | --- | --- |
 | 题库 + 账号 + 作答 + 收藏 + 闯关进度 | `snapshot:db` 快照（同一个 SQLite 文件，全在里面） | 130MB / 32.5MB gzip |
 | 题目里的图片 | **已在 git**（`packages/server/data/images/`，39,692 个文件） | `git pull` 自带 87MB |
-| 材料正文与题→材料绑定修正 | **已在 git**（`data/patches/*.json`） | `git pull` 自带 1MB |
+| 材料正文与题→材料绑定修正 | **已在 git**（`data/patches/*.json`） | `git pull` 自带 1.6MB |
 
 实测整条链路：打快照 → 还原进空数据目录 → 起服务，卷数 534、题目 59,069、「资料分析」组卷 10 题 / 2 材料 / 裸题 0，`tk-` 内容引用的 1,980 张图片全部命中本地 `data/images`。
 
 > ⚠️ 快照里有 `users.password_hash` 与 `sessions.token`。走自己的 U 盘/私有网盘没问题，**别传公开仓库**。
+
+## 题库管理（按年份批量启停）
+
+题库是全局共享的，所以按年份批量启用/停用题目只开放给管理员：
+
+- **管理员名单**：环境变量 `CEP_ADMIN_USERS`（逗号分隔用户名，默认只有 `admin`）。改完要重启服务；等角色管理有需求再升级成 `users.is_admin` 列。
+- **页面**：管理员登录后顶栏出现「题库管理」（`/admin`），列出每个年份的总题数/已启用数，可按年份**整年启用或整年停用**。停用有二次确认（影响所有用户），启用则直接生效。
+- **停用的含义**：题还在库里（`questions.active = 0`），但**不出现在**试卷列表、试卷详情、题库检索、智能组卷的题池里——即对做题的人"消失"，随时可再启用回来。
+- **迁移**：旧库启动时自动 `ALTER TABLE questions ADD COLUMN active INTEGER NOT NULL DEFAULT 1`，存量题目一律视为启用，行为与升级前一致。
+- **接口**：`GET /api/admin/years` 拿年份统计，`POST /api/admin/years/active`（body `{year, active}`）改状态；非名单用户 403。
 
 ## API 一览
 
@@ -278,6 +290,8 @@ pnpm dev
 | POST | `/api/attempts` | 提交作答并自动批改 |
 | GET | `/api/attempts` | 作答记录 |
 | POST | `/api/ai/wrong-analysis` | AI 智能分析错题（薄弱点诊断 + 学习方向 + 专项训练计划，需登录） |
+| GET | `/api/admin/years` | 年份题量统计（管理员） |
+| POST | `/api/admin/years/active` | 按年份批量启用/停用题目（管理员，body `{year, active}`） |
 
 ## 开源协议
 

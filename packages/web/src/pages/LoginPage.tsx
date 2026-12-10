@@ -25,7 +25,7 @@ export default function LoginPage({ onSuccess }: Props) {
         mode === 'login'
           ? await api.login(username.trim(), password)
           : await api.register(username.trim(), password);
-      onSuccess(data.user);
+      onSuccess(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败，请重试');
     } finally {

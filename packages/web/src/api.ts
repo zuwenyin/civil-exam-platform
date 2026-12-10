@@ -7,6 +7,7 @@ import type {
   Question,
   Stats,
   WrongEntry,
+  YearStat,
 } from '@cep/shared';
 import { extractJson, parseWrongAnalysis } from '@cep/shared';
 
@@ -40,27 +41,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface CurrentUser {
   id: string;
   username: string;
+  /** 是否为题库管理员（可在「题库管理」按年份启停题目） */
+  admin: boolean;
+}
+
+/** 服务端认证端点统一返回 { user, admin }，这里合并成 CurrentUser */
+function toCurrentUser(r: { user: { id: string; username: string }; admin?: boolean }): CurrentUser {
+  return { ...r.user, admin: Boolean(r.admin) };
 }
 
 export const api = {
   // ---- 登录与会话 ----
   me: () =>
-    request<{ user: CurrentUser }>('/auth/me').then((r) => {
+    request<{ user: CurrentUser; admin?: boolean }>('/auth/me').then((r) => {
       sessionActive = true;
-      return r.user;
+      return toCurrentUser(r);
     }),
 
   register: (username: string, password: string) =>
-    request<{ user: CurrentUser }>('/auth/register', {
+    request<{ user: CurrentUser; admin?: boolean }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
-    }),
+    }).then(toCurrentUser),
 
   login: (username: string, password: string) =>
-    request<{ user: CurrentUser }>('/auth/login', {
+    request<{ user: CurrentUser; admin?: boolean }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
-    }),
+    }).then(toCurrentUser),
 
   logout: () =>
     request<{ ok: boolean }>('/auth/logout', { method: 'POST' }).then(() => {
@@ -191,6 +199,15 @@ export const api = {
     request<PaperDetail>('/papers/random/wrong', { method: 'POST', body: JSON.stringify(body) }),
 
   getProgress: () => request<LevelStatus[]>('/progress'),
+
+  /** 题库管理：按年份的题量与启用情况（需管理员） */
+  listYearStats: () => request<{ items: YearStat[] }>('/admin/years'),
+
+  setYearActive: (year: number, active: boolean) =>
+    request<{ ok: boolean; year: number; active: boolean; changed: number }>('/admin/years/active', {
+      method: 'POST',
+      body: JSON.stringify({ year, active }),
+    }),
 
   completeLevel: (body: { key: string; correct: number; total: number }) =>
     request<{ passed: boolean; unlocked: number; newRankLabel: string | null }>('/levels/complete', {

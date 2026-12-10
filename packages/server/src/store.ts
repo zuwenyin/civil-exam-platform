@@ -14,9 +14,10 @@ import type {
   Question,
   Stats,
   WrongEntry,
+  YearStat,
 } from '@cep/shared';
 import { LEVELS_PER_RANK, RANKS, levelConfig, levelTitle } from '@cep/shared';
-import { ensureSchema, migrateToUserScoped } from './db/schema.js';
+import { ensureSchema, migrateQuestionActive, migrateToUserScoped } from './db/schema.js';
 import { applyDataPatches } from './db/patches.js';
 import type { DataPatchResult } from './db/patches.js';
 import * as q from './db/queries.js';
@@ -95,6 +96,10 @@ export interface Store {
   composeRandomPaper(seed: string, modules: string[], count: number): Promise<PaperDetail | null>;
   /** 错题专项组卷：以本人错题为底确定性抽题（错题不足时从全题库随机补齐） */
   composeWrongPaper(seed: string, userId: string, count: number): Promise<PaperDetail | null>;
+  /** 题库管理：按年份统计题量与启用数 */
+  listYearStats(): Promise<YearStat[]>;
+  /** 题库管理：按年份批量启用/停用题目，返回实际变更题数 */
+  setYearActive(year: number, active: boolean): Promise<number>;
 
   // ---- 用户鉴权 ----
   createUser(username: string, passwordHash: string, salt: string): Promise<NewUser | null>;
@@ -290,6 +295,7 @@ export function createStore(dataDir = DATA_DIR): Store {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   ensureSchema(db);
+  migrateQuestionActive(db);
   migrateToUserScoped(db);
   migrateLegacyJsonIfNeeded(dataDir, db);
   // 内容补丁：随代码下发（data/patches/*.json），只补不改，幂等
@@ -411,7 +417,7 @@ export function createStore(dataDir = DATA_DIR): Store {
       const start = (filter.page - 1) * filter.pageSize;
       const rows = db
         .prepare(
-          `${q.Q_LIST_QUESTIONS} WHERE 1 = 1 ${whereSql} ORDER BY rowid LIMIT ? OFFSET ?`,
+          `${q.Q_LIST_QUESTIONS} WHERE active = 1 ${whereSql} ORDER BY rowid LIMIT ? OFFSET ?`,
         )
         .all(...params, filter.pageSize, start) as QuestionRow[];
       return { items: rows.map(rowToQuestion), total };
@@ -490,6 +496,11 @@ export function createStore(dataDir = DATA_DIR): Store {
     async writeSeed(paperId, questions, materials) {
       db.exec('BEGIN');
       try {
+        // 导入是「删了重建」：先记下这卷被管理端停用的题，重建后原样按停用写回，
+        // 否则一次 `pnpm import:data` 就把题库管理里的停用悄悄复活了
+        const disabled = new Set(
+          (db.prepare(q.Q_DISABLED_IDS_OF_PAPER).all(paperId) as { id: string }[]).map((r) => r.id),
+        );
         db.prepare(q.Q_DELETE_QUESTIONS_OF_PAPER).run(paperId);
         const insQ = db.prepare(q.Q_INSERT_QUESTION);
         for (const ques of questions) {
@@ -499,6 +510,10 @@ export function createStore(dataDir = DATA_DIR): Store {
             row.type, row.material_id, row.stem, row.options_json, row.answer_json, row.explanation,
             row.points,
           );
+        }
+        if (disabled.size > 0) {
+          const off = db.prepare(q.Q_SET_INACTIVE_BY_ID);
+          for (const id of disabled) off.run(id);
         }
         const insM = db.prepare(q.Q_INSERT_MATERIAL);
         for (const m of materials) insM.run(m.id, m.title, m.text);
@@ -514,6 +529,7 @@ export function createStore(dataDir = DATA_DIR): Store {
     async writeSeedMerge(paperId, questions, materials) {
       db.exec('BEGIN');
       try {
+        // 纯追加：同 id 会 UNIQUE 冲突，因此这卷已有的题（含停用的）不会被这里改回启用
         const insQ = db.prepare(q.Q_INSERT_QUESTION);
         for (const ques of questions) {
           const row = toQuestionRow(ques);
@@ -530,6 +546,16 @@ export function createStore(dataDir = DATA_DIR): Store {
         db.exec('ROLLBACK');
         throw err;
       }
+    },
+
+    async listYearStats() {
+      const rows = db.prepare(q.Q_YEAR_STATS).all() as { year: number; total: number; active: number }[];
+      return rows.map((r) => ({ year: r.year, total: r.total, active: r.active ?? 0 }));
+    },
+
+    async setYearActive(year, active) {
+      const info = db.prepare(q.Q_SET_ACTIVE_BY_YEAR).run(active ? 1 : 0, year);
+      return Number(info.changes);
     },
 
     async listFavorites(userId) {

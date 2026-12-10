@@ -27,25 +27,37 @@ export const Q_DELETE_QUESTIONS_OF_PAPER = `DELETE FROM questions WHERE paper_id
 
 export const Q_LIST_PAPERS = `
   SELECT paper_id, MAX(paper_title) AS title, province, year, subject, COUNT(*) AS question_count
-  FROM questions GROUP BY paper_id ORDER BY year DESC, province`;
+  FROM questions WHERE active = 1 GROUP BY paper_id ORDER BY year DESC, province`;
 
 export const Q_PAPER_MATERIAL_LINKS = `
   SELECT paper_id, material_id FROM questions
-  WHERE material_id IS NOT NULL GROUP BY paper_id, material_id`;
+  WHERE material_id IS NOT NULL AND active = 1 GROUP BY paper_id, material_id`;
 
 export const Q_GET_MATERIALS = `SELECT id, title, text FROM materials`;
 
 export const Q_GET_PAPER_QUESTIONS = `
-  SELECT ${Q_ALL_COLUMNS} FROM questions WHERE paper_id = ? ORDER BY rowid`;
+  SELECT ${Q_ALL_COLUMNS} FROM questions WHERE paper_id = ? AND active = 1 ORDER BY rowid`;
 
 export const Q_COUNT_QUESTIONS = `SELECT COUNT(*) AS n FROM questions`;
 
 export const Q_LIST_QUESTIONS = `SELECT ${Q_ALL_COLUMNS} FROM questions`;
 
-export const Q_COUNT_QUESTIONS_FILTERED = `SELECT COUNT(*) AS n FROM questions WHERE 1 = 1`;
+export const Q_COUNT_QUESTIONS_FILTERED = `SELECT COUNT(*) AS n FROM questions WHERE active = 1`;
 
 export const Q_LIST_QUESTIONS_POOL = `
-  SELECT ${Q_ALL_COLUMNS} FROM questions ORDER BY rowid`;
+  SELECT ${Q_ALL_COLUMNS} FROM questions WHERE active = 1 ORDER BY rowid`;
+
+// ---- 题库管理（按年份批量启停） ----
+export const Q_YEAR_STATS = `
+  SELECT year, COUNT(*) AS total, SUM(active) AS active
+  FROM questions GROUP BY year ORDER BY year DESC`;
+
+export const Q_SET_ACTIVE_BY_YEAR = `UPDATE questions SET active = ? WHERE year = ?`;
+
+/** 重导入前记下这卷里被管理端停用的题：导入是「删了重建」，不带着走会把停用悄悄复活 */
+export const Q_DISABLED_IDS_OF_PAPER = `SELECT id FROM questions WHERE paper_id = ? AND active = 0`;
+
+export const Q_SET_INACTIVE_BY_ID = `UPDATE questions SET active = 0 WHERE id = ?`;
 
 export const Q_DELETE_UNREFERENCED_MATERIALS = `DELETE FROM materials WHERE id NOT IN (SELECT material_id FROM questions WHERE material_id IS NOT NULL)`;
 

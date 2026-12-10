@@ -13,6 +13,7 @@ import ComposePage from './pages/ComposePage.js';
 import LevelsPage from './pages/LevelsPage.js';
 import LevelPlayPage from './pages/LevelPlayPage.js';
 import LoginPage from './pages/LoginPage.js';
+import AdminPage from './pages/AdminPage.js';
 import ConfirmDialog from './components/ConfirmDialog.js';
 
 const THEMES = [
@@ -88,6 +89,8 @@ export default function App() {
             <NavLink to="/wrongs">错题本</NavLink>
             <NavLink to="/favorites">收藏夹</NavLink>
             <NavLink to="/history">我的记录</NavLink>
+            {/* 题库管理只对管理名单开放（服务端 CEP_ADMIN_USERS，接口仍会二次校验） */}
+            {user.admin && <NavLink to="/admin">题库管理</NavLink>}
           </nav>
           <div className="user-chip" title={`已登录：${user.username}`}>
             <span className="user-name">{user.username}</span>
@@ -123,6 +126,11 @@ export default function App() {
           <Route path="/wrongs" element={<WrongsPage />} />
           <Route path="/favorites" element={<FavoritesPage />} />
           <Route path="/history" element={<HistoryPage />} />
+          <Route
+            path="/admin"
+            element={user.admin ? <AdminPage /> : <div className="empty">需要管理员权限。</div>}
+          />
+
           <Route path="*" element={<div className="empty">页面不存在，<a href="/">返回试卷中心</a></div>} />
         </Routes>
       </main>
