@@ -17,6 +17,8 @@ import type {
 } from '@cep/shared';
 import { LEVELS_PER_RANK, RANKS, levelConfig, levelTitle } from '@cep/shared';
 import { ensureSchema, migrateToUserScoped } from './db/schema.js';
+import { applyDataPatches } from './db/patches.js';
+import type { DataPatchResult } from './db/patches.js';
 import * as q from './db/queries.js';
 import { newToken, SESSION_DAYS } from './auth.js';
 
@@ -34,6 +36,12 @@ const DATA_DIR = join(here, '..', 'data');
 
 /** 登录前的存量数据归属的默认用户（不可登录，仅内部归属） */
 export const DEFAULT_USER_ID = 'local';
+
+/**
+ * 必须带材料才可作答的模块：题干只有「根据上述资料…」这类短问句，脱离材料无法作答。
+ * 组卷时这类题若无 material_id 就直接剔除，避免卷面出现悬空题。
+ */
+const MATERIAL_REQUIRED_MODULES = ['资料分析'];
 
 export interface QuestionFilter {
   province?: string;
@@ -72,6 +80,8 @@ export interface SessionInfo {
 export interface Store {
   /** 底层 SQLite 连接（迁移/维护用；业务代码请走下面的方法） */
   readonly db: DatabaseSync;
+  /** 题库内容补丁（data/patches/*.json）本次启动的应用结果，幂等 */
+  readonly dataPatch: DataPatchResult;
 
   // ---- 题库（全局共享，免登录可读） ----
   listPapers(filter?: PaperFilter): Promise<{ items: PaperMeta[]; total: number }>;
@@ -282,6 +292,8 @@ export function createStore(dataDir = DATA_DIR): Store {
   ensureSchema(db);
   migrateToUserScoped(db);
   migrateLegacyJsonIfNeeded(dataDir, db);
+  // 内容补丁：随代码下发（data/patches/*.json），只补不改，幂等
+  const dataPatch = applyDataPatches(db, join(dataDir, 'patches'));
   /** mulberry32：确定性伪随机（同 seed 同序列，交卷后可按 seed 还原同一份卷） */
   function mulberry32(seedStr: string) {
     let a = 0;
@@ -312,6 +324,7 @@ export function createStore(dataDir = DATA_DIR): Store {
 
   const store: Store = {
     db,
+    dataPatch,
     // ---- 题库（全局） ----
     async listPapers(filter) {
       const rows = db.prepare(q.Q_LIST_PAPERS).all() as {
@@ -602,30 +615,72 @@ export function createStore(dataDir = DATA_DIR): Store {
     },
 
     async composeRandomPaper(seed, modules, count) {
-      const pool = modules.length
+      const matched = modules.length
         ? allQuestions().filter((qu) => modules.includes(qu.module))
         : allQuestions();
-      if (pool.length === 0) return null;
-      const rng = mulberry32(seed);
-      const idxs = pool.map((_, i) => i);
-      for (let i = idxs.length - 1; i > 0; i--) {
-        const j = Math.floor(rng() * (i + 1));
-        [idxs[i], idxs[j]] = [idxs[j], idxs[i]];
+      // 同一道题在多套卷里重复出现，去重避免一张卷抽到同一题。键用「材料+题干」：
+      // 同材料的题常共用「下列说法正确的是」这类模板题干，只按题干去重会把不同材料的题误删。
+      // 无材料的题不做跨卷去重（题干可能只是万能模板），只用 id 占位，保持原有抽题口径。
+      const seen = new Set<string>();
+      const pool = matched.filter((qu) => {
+        const key = qu.materialId ? `${qu.materialId}\u0000${qu.stem.trim()}` : `id:${qu.id}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      // 资料分析题离不开材料：题库里 8161 道资料分析题只有 146 道导入时带上了材料，
+      // 其余抽出来都是「无从下手」的裸题，一并抽走还会让卷面时而有一大段材料、时而没有。
+      const usable = pool.filter(
+        (qu) => !MATERIAL_REQUIRED_MODULES.includes(qu.module) || Boolean(qu.materialId),
+      );
+      if (usable.length === 0) return null;
+      // 只有「必须带材料」的模块才整组抽（同一段材料的题一起出现，材料不会与题目错配）。
+      // 其他模块的材料是共用长文，抽其中几题也照样能作答，材料组又动辄几十题，
+      // 整组抽会让 count=10 的卷子蹦到 60 题，反而毁了体验 —— 仍按单题抽。
+      const groups = new Map<string, Question[]>();
+      for (const qu of usable) {
+        const key =
+          qu.materialId && MATERIAL_REQUIRED_MODULES.includes(qu.module) ? qu.materialId : `solo:${qu.id}`;
+        const group = groups.get(key);
+        if (group) group.push(qu);
+        else groups.set(key, [qu]);
       }
-      const chosen = idxs.slice(0, Math.min(count, pool.length)).map((i) => pool[i]);
-      if (chosen.length === 0) return null;
-      const materialIds = new Set(chosen.map((qu) => qu.materialId).filter(Boolean) as string[]);
+      const rng = mulberry32(seed);
+      const shuffle = <T,>(arr: T[]): void => {
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+      };
+      const keys = [...groups.keys()];
+      shuffle(keys);
+      // 整组进、整组出：绝不从半组处截断，否则某段材料只跟来一部分题，材料与题再次错配。
+      // 装不下的整组直接跳过（题量因此不会超出 count），只有「单独一组就超量」时才整组收下。
+      const questions: Question[] = [];
+      for (const key of keys) {
+        if (questions.length >= count) break;
+        const group = groups.get(key)!;
+        if (questions.length > 0 && questions.length + group.length > count) continue;
+        shuffle(group);
+        questions.push(...group);
+      }
+      if (questions.length === 0) return null;
+      // 只回带选中题目真正用到的材料，且保持出现顺序（前端按 materialId 就近渲染）
       const mats = materialsById();
-      const title = `智能组卷（${modules.join(' / ') || '全模块'}）`;
+      const materials: MaterialRef[] = [];
+      for (const qu of questions) {
+        const mat = qu.materialId ? mats.get(qu.materialId) : undefined;
+        if (mat && !materials.includes(mat)) materials.push(mat);
+      }
       return {
         id: `random-${seed}`,
-        title,
+        title: `智能组卷（${modules.join(' / ') || '全模块'}）`,
         province: '智能组卷',
         year: 2026,
         subject: '行测',
-        questionCount: chosen.length,
-        materials: [...materialIds].map((id) => mats.get(id)).filter((m): m is MaterialRef => Boolean(m)),
-        questions: chosen,
+        questionCount: questions.length,
+        materials,
+        questions,
       };
     },
 

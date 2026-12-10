@@ -2,13 +2,40 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { StemView, renderRich } from '../components/StemView.js';
-import type { PaperDetail, Question } from '@cep/shared';
+import type { MaterialRef, PaperDetail, Question } from '@cep/shared';
 
 const TYPE_LABEL: Record<string, string> = {
   single: '单选',
   multiple: '多选',
   judge: '判断',
 };
+
+/**
+ * 材料跟随题目：在与上一题材料不同处插入材料卡，同材料的连续题只显示一次。
+ * 用「上一题」而不是全局去重 —— 少数真题卷（上海-B类等）里同材料的题并不严格相邻，
+ * 全局去重会让后面那几题彻底看不到材料。
+ * 同一份材料再次出现时只给标题 +「同上」，不重复正文（那几张卷正文会重复 3-4 倍）。
+ */
+export function withMaterials(
+  questions: Question[],
+  materialById: Map<string, MaterialRef>,
+): { question: Question; idx: number; material?: MaterialRef; repeat?: boolean }[] {
+  let prev: string | null = null;
+  const shown = new Set<string>();
+  return questions.map((question, idx) => {
+    const id = question.materialId ?? null;
+    if (!id || id === prev) {
+      prev = id;
+      return { question, idx };
+    }
+    prev = id;
+    const material = materialById.get(id);
+    if (!material) return { question, idx };
+    const repeat = shown.has(id);
+    shown.add(id);
+    return { question, idx, material, repeat };
+  });
+}
 
 export default function PaperTakePage() {
   const { id } = useParams();
@@ -108,6 +135,7 @@ export default function PaperTakePage() {
   if (!paper) return <div className="empty">试卷不存在</div>;
 
   const materials = paper.materials;
+  const materialById = new Map(materials.map((m) => [m.id, m]));
 
   return (
     <>
@@ -129,57 +157,75 @@ export default function PaperTakePage() {
         </div>
       )}
 
-      {materials.length > 0 && (
-        <div className="card" style={{ marginBottom: 14 }}>
-          <b>资料材料</b>
-          {materials.map((m) => (
-            <div key={m.id} style={{ marginTop: 10 }}>
-              <div className="muted">{m.title}</div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: 1.8, color: 'var(--ink-mid)' }}>
-                {renderRich(m.text)}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {paper.questions.map((q, idx) => {
+      {withMaterials(paper.questions, materialById).map(({ question: q, idx, material, repeat }) => {
         const selected = answers[q.id] ?? [];
         return (
-          <div key={q.id} className="question">
-            <div className="question-head">
-              <span className="q-index">{idx + 1}</span>
-              <span className="q-type">{TYPE_LABEL[q.type]}</span>
-              <span className="q-module">{q.module}</span>
-              <button
-                className={`star${favorites.has(q.id) ? ' on' : ''}`}
-                onClick={() => toggleFavorite(q)}
-                title={favorites.has(q.id) ? '取消收藏' : '收藏本题'}
-                type="button"
-              >
-                {favorites.has(q.id) ? '★' : '☆'}
-              </button>
-            </div>
-            <StemView text={q.stem} />
-            {q.options.map((opt, i) => {
-              const letter = String.fromCharCode(65 + i);
-              const isSelected = selected.includes(letter);
-              return (
-                <div
-                  key={letter}
-                  className={`option${isSelected ? ' selected' : ''}`}
-                  onClick={() => toggle(q, letter)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') toggle(q, letter);
-                  }}
-                >
-                  <span className="letter">{letter}</span>
-                  <span>{renderRich(opt)}</span>
+          <div key={q.id}>
+            {material && (
+              <div className="card" style={{ marginBottom: 14 }}>
+                <b>资料材料</b>
+                <div className="muted" style={{ marginTop: 6 }}>
+                  {material.title}
                 </div>
-              );
-            })}
+                {repeat ? (
+                  <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>
+                    本段材料同上（见上方同名材料）
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      whiteSpace: 'pre-wrap',
+                      fontSize: 14,
+                      lineHeight: 1.8,
+                      color: 'var(--ink-mid)',
+                      marginTop: 6,
+                    }}
+                  >
+                    {renderRich(material.text)}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="question">
+              <div className="question-head">
+                <span className="q-index">{idx + 1}</span>
+                <span className="q-type">{TYPE_LABEL[q.type]}</span>
+                <span className="q-module">{q.module}</span>
+                <button
+                  className={`star${favorites.has(q.id) ? ' on' : ''}`}
+                  onClick={() => toggleFavorite(q)}
+                  title={favorites.has(q.id) ? '取消收藏' : '收藏本题'}
+                  type="button"
+                >
+                  {favorites.has(q.id) ? '★' : '☆'}
+                </button>
+              </div>
+              {!q.materialId && q.module === '资料分析' && (
+                <div className="muted" style={{ marginBottom: 6, fontSize: 13 }}>
+                  本题原始材料缺失，仅供题干练习
+                </div>
+              )}
+              <StemView text={q.stem} />
+              {q.options.map((opt, i) => {
+                const letter = String.fromCharCode(65 + i);
+                const isSelected = selected.includes(letter);
+                return (
+                  <div
+                    key={letter}
+                    className={`option${isSelected ? ' selected' : ''}`}
+                    onClick={() => toggle(q, letter)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') toggle(q, letter);
+                    }}
+                  >
+                    <span className="letter">{letter}</span>
+                    <span>{renderRich(opt)}</span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         );
       })}

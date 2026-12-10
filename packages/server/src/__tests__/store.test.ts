@@ -264,6 +264,82 @@ describe('智能组卷（确定性随机）', () => {
     const none = await store.composeRandomPaper('s1', ['不存在的模块'], 5);
     expect(none).toBeNull();
   });
+
+  it('资料分析：无材料的裸题不进卷（否则卷面材料时有时无）', async () => {
+    const store = await freshStore();
+    const M = { id: 'm-da', title: '材料一', text: '2020年某市GDP为100亿元，同比增长5%。' };
+    await store.writeSeed(
+      '山东-2020',
+      [
+        q({ id: '山东-2020-q1', module: '资料分析', materialId: 'm-da' }),
+        q({ id: '山东-2020-q2', module: '资料分析', materialId: 'm-da' }),
+        q({ id: '山东-2020-q3', module: '资料分析' }), // 裸题：无 materialId
+      ],
+      [M],
+    );
+    const paper = await store.composeRandomPaper('da-seed', ['资料分析'], 10);
+    expect(paper).not.toBeNull();
+    expect(paper?.questions.map((x) => x.id).sort()).toEqual(['山东-2020-q1', '山东-2020-q2']);
+    expect(paper?.materials.map((m) => m.id)).toEqual(['m-da']);
+  });
+
+  it('资料分析：同一材料的题整组出现，材料不与其他材料错配', async () => {
+    const store = await freshStore();
+    const mA = { id: 'm-a', title: '材料A', text: 'A 的统计数据' };
+    const mB = { id: 'm-b', title: '材料B', text: 'B 的统计数据' };
+    const mk = (i: number, mat: string, stem: string) =>
+      q({ id: `卷-2020-q${i}`, module: '资料分析', materialId: mat, stem });
+    await store.writeSeed(
+      '卷-2020',
+      [
+        // 材料 A 三题、材料 B 两题；题干互不相同（同材料同题干会被去重成同一题）
+        mk(1, 'm-a', 'A 问一：2019 年总产值约为？'),
+        mk(2, 'm-a', 'A 问二：同比增长率约为？'),
+        mk(3, 'm-a', 'A 问三：下列判断正确的是：'),
+        mk(4, 'm-b', 'B 问一：2019 年出口额约为？'),
+        mk(5, 'm-b', 'B 问二：下列判断正确的是：'),
+      ],
+      [mA, mB],
+    );
+    // count=4 装不下 A+B（5 题），必须整组进整组出，不能截半组
+    for (const count of [3, 4, 5]) {
+      const paper = await store.composeRandomPaper(`g${count}`, ['资料分析'], count);
+      expect(paper).not.toBeNull();
+      const byMat = new Map<string, number>();
+      for (const x of paper!.questions) byMat.set(x.materialId!, (byMat.get(x.materialId!) ?? 0) + 1);
+      // 每组要么整组进（A=3、B=2），要么完全不进
+      for (const [mat, n] of byMat) {
+        expect(n).toBe(mat === 'm-a' ? 3 : 2);
+      }
+      // 回带的材料与卷内题目一一对应，没有多余材料
+      expect(paper!.materials.map((m) => m.id).sort()).toEqual([...byMat.keys()].sort());
+    }
+  });
+
+  it('模板化题干不误删：不同材料的同名题干可共存', async () => {
+    const store = await freshStore();
+    await store.writeSeed(
+      '卷-2020',
+      [
+        q({ id: '卷-2020-q1', module: '资料分析', materialId: 'm-a', stem: '下列说法正确的是：' }),
+        q({ id: '卷-2020-q2', module: '资料分析', materialId: 'm-b', stem: '下列说法正确的是：' }),
+      ],
+      [
+        { id: 'm-a', title: '材料A', text: 'A' },
+        { id: 'm-b', title: '材料B', text: 'B' },
+      ],
+    );
+    const paper = await store.composeRandomPaper('dup', ['资料分析'], 10);
+    expect(paper?.questions.map((x) => x.id).sort()).toEqual(['卷-2020-q1', '卷-2020-q2']);
+  });
+
+  it('其他模块的无材料题照常进卷', async () => {
+    const store = await freshStore();
+    await store.writeSeed('国考-2025', FIXTURE, []);
+    const paper = await store.composeRandomPaper('keep', ['常识判断'], 10);
+    expect(paper?.questions.every((x) => x.module === '常识判断')).toBe(true);
+    expect(paper?.questions.length).toBeGreaterThan(0);
+  });
 });
 
 describe('错题专项组卷（错题底 + 随机补齐）', () => {
