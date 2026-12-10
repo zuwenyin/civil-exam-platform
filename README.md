@@ -209,7 +209,23 @@ packages/server/data/patches/
 └── 003-dedupe-legacy-material-copies.json  # 收敛遗留的重复材料副本
 ```
 
-服务启动时（`createStore` 内）自动对齐，**幂等、只补不改**：
+### 怎么应用：没有导入命令，重启即生效
+
+服务启动时（`createStore` → `applyDataPatches`）自动扫 `data/patches/*.json` 对齐，**幂等、只补不改**。所以**没有「导入补丁」的命令，也不需要**——要让补丁生效，就是重启服务：
+
+```bash
+pnpm dev            # 开发模式
+pnpm start          # 生产模式（node dist/index.js）
+```
+
+两个坑：
+
+- **别拿 `pnpm import:data` 喂补丁文件**。那条命令导的是题库 JSON（顶层必须是 `[{paperId, province, year, questions}]` 数组），补丁是对象，会直接报错退出——报错信息就是专门为这个误用写的：`xxx 是内容补丁（data/patches/），服务启动时会自动应用，不需要 import:data。`
+- **改了补丁要手动重启**。`pnpm dev` 的 `--watch` 只盯源码模块图，`data/patches/*.json` 是用 `readFileSync` 读的、不在图里，改它不会触发重启。
+
+怎么确认生效：启动日志**只在真有改动时才打印**，什么都没打印 = 已对齐（正常情况）。日志长什么样、备份落在哪，见本节末尾。
+
+字段语义：
 
 | 补丁字段 | 作用 | 安全边界 |
 | --- | --- | --- |

@@ -13,7 +13,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,7 +60,8 @@ if (basePath) {
 }
 
 const patch = {
-  id: '001-material-analysis-bindings',
+  // id 跟着文件名走（001-xxx.json → id "001-xxx"）：写死会让 --out 004-xxx.json 也生成 id=001，两份补丁撞 id
+  id: basename(out, '.json'),
   description:
     '资料分析：补齐材料正文（tk-）并回填题→材料绑定。历史导入只有 146/8161 道题带 material_id，'
     + '其余是「根据上述资料……」这类脱离材料无法作答的裸题，组卷时必须整组抽题，因此需要这层绑定。',
