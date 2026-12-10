@@ -6,7 +6,11 @@ packages/server/data/*.json
 packages/server/data/*.db
 packages/server/data/*.db-shm
 packages/server/data/*.db-wal
+packages/server/data/*.db.bak-*
 packages/server/data/legacy/
+.tmp-tiku/
+.tmp-schema.mjs
+.probe/
 .DS_Store
 .env
 .env.local

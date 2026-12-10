@@ -2,7 +2,7 @@
 
 查看近十年各省市考公考编真题 → 在线作答 → 自动批改 → 逐题解析复盘。
 
-**当前题库：515 套真题（2008–2026 国考 + 各省省考/选调），58,885 道题行（去重后 27.5k 道独立题），346 份资料分析材料，覆盖 36 个省市考区**（源自开源题库 GongkaoNaoku / ERRRC-xingcezhenti，已转换并导入 SQLite `packages/server/data/civil-exam.db`）。
+**当前题库：534 套真题（2016–2026 国考 + 各省省考/选调），59,069 道题行（去重后 27,146 道独立题），1,071 份材料（其中资料分析 739 组，覆盖 8,145 / 8,161 道资料分析题），36 个省市考区**（源自开源题库 GongkaoNaoku / ERRRC-xingcezhenti，已转换并导入 SQLite `packages/server/data/civil-exam.db`）。
 
 ## 许可证
 
@@ -75,6 +75,18 @@ civil-exam-platform/
 - **数据隔离**：`attempts` / `favorites` / `progress` 全部按 `user_id` 隔离，错题与收藏天然与用户绑定；题库全局共享。
 - **旧库升级**：上线前无 `user_id` 的旧表自动 `ALTER` 补列，存量数据归属内部默认用户 `local`（不可登录，仅承接旧数据），迁移幂等。
 
+## 智能组卷规则
+
+`POST /api/papers/random`（seed + modules + count，count 钳制在 10–200）按 seed 确定性抽题，同 seed 同卷：
+
+- **资料分析按材料整组抽**：资料分析题干只是「根据上述资料…」这类短问句，脱离材料无法作答。组卷时先剔除无 `material_id` 的资料分析裸题，再把同一份材料的题打包成一组、整组进整组出（绝不会从半组处截断，装不下的整组直接跳过），因此卷面材料永远跟着题目一起出现、不会与题目错配。
+- **其他模块按单题抽**：常识/言语/数量/判断/政治理论的材料多为整卷共用长文，抽其中几题照样可作答，而材料组动辄几十题（常识最大 60 题），整组抽会让 count=10 的卷子蹦到 60 题，故仍按单题抽。
+- **混合组卷的取舍**：去重后可用题池里资料分析占 6.9%（3,621 题，平均每组 11 题），实测 count=30/60/120/200 的混合卷资料分析占比 3.6%–8.1%，基本按池占比分配；但 count=10/15 这类短卷装不下一整组（60 卷实测各有 51/48 卷没有资料分析），短卷请只选「资料分析」或加大 count。
+- **去重口径**：有材料的题以「材料 + 题干」为去重键（同材料的题常共用「下列说法正确的是」这类模板题干，只按题干去重会误删不同材料的题）；无材料的题不做跨卷去重（题干可能只是万能模板），仅按 id 占位。
+- **错题专项组卷**（`/api/papers/random/wrong`）不做整组抽：题源是用户本人的错题，优先保证「本人错题」这一诉求，不足再从全题库随机补齐。
+- **前端材料就近渲染**：答题页不再把全部材料堆在卷首，而是按题目顺序在材料变化处插卡（`withMaterials`），同材料连续题只显示一次；同一份材料在卷内再次出现时只给标题＋「同上」，不重复正文（真题卷里同材料的题并不总相邻，上海-B类等卷全局去重会让后面的题彻底看不到材料，全量重复又会让正文膨胀 3–4 倍）。裸资料分析题（原始材料确实缺失）标注「本题原始材料缺失，仅供题干练习」。
+- 提交作答时若 `paperId` 以 `random-` 开头，服务端用同一 seed 与同样的 count 钳制还原试卷再批改（前端未带 modules 时无法还原成同一份卷，故前端需回传 modules）。
+
 ## 多端适配（PC / 平板 / 手机）
 
 纯 CSS 响应式实现（`packages/web/src/styles.css` 末尾），无 JS 断点判断，缩放窗口即时生效：
@@ -125,15 +137,16 @@ LLM_API_KEY=sk-xxx pnpm dev              # bash / Git Bash
 
 ### 测试
 
-四层测试，共 86 个用例（`pnpm test` 一键运行，vitest 按 shared/server/web 三个 project 组织）：
+四层测试，共 101 个用例（`pnpm test` 一键运行，vitest 按 shared/server/web 三个 project 组织）：
 
 | 层级 | 文件 | 覆盖 |
 | --- | --- | --- |
 | 单元 | `packages/shared/src/__tests__/levels.test.ts` | `levelConfig` 关卡配置：职级晋升门槛、模块逐层解锁、题量与通过率随职级/关卡递增、关卡数=职级数×112 |
-| 单元 | `packages/server/src/__tests__/store.test.ts` | 存储层：试卷/题库读写与过滤分页、材料关联、收藏去重、错题归集（含未作答计错）、统计口径、组卷确定性（同 seed 同卷 mulberry32）、闯关解锁/晋升/非法 key |
+| 单元 | `packages/server/src/__tests__/store.test.ts` | 存储层：试卷/题库读写与过滤分页、材料关联、收藏去重、错题归集（含未作答计错）、统计口径、组卷确定性（同 seed 同卷 mulberry32）、**资料分析按材料整组抽题（裸题不进卷、材料不错配、模板题干不被误删）**、闯关解锁/晋升/非法 key |
 | 单元 | `packages/server/src/__tests__/migration.test.ts` | 旧 JSON → SQLite 一次性迁移：五类数据导入、原文件移入 legacy/、二次打开不重复导入、全新目录正常建库 |
 | 集成 | `packages/server/src/__tests__/routes.test.ts` | Hono 路由全端点：试卷/题库/作答判分（漏选不得分、random- 按 seed 还原）/错题/收藏/统计/闯关/组卷边界（count 钳制、空模块） |
 | 组件 | `packages/web/src/__tests__/StemView.test.tsx` | 题干富文本渲染：`{{img:路径}}` 图片标记、多图交替、未闭合标记按原样显示、选项文本渲染 |
+| 组件 | `packages/web/src/__tests__/PaperTakeMaterials.test.tsx` | 答题页材料卡片：同材料连续题只插一次、不同材料各自成卡、**被异组题隔开后仍插卡（上海-B类错位场景）**、再次出现只给「同上」、未知 materialId 不崩 |
 | E2E | `packages/server/src/__tests__/e2e.test.ts` | 真实 TCP（node:http + fetch）：健康检查→试卷→详情→题库→组卷→作答→错题→收藏→闯关晋升→图片端点（缓存头/路径穿越拦截/404）→未知路由 404 |
 
 ```bash
@@ -179,6 +192,43 @@ pnpm import -- data/extra-papers.json
 ```
 
 说明：`id` 可省略（自动生成）；判断题 `options` 自动补为 `["正确","错误"]`；多选答案为字母数组，须完全一致才得分。
+
+## 题库内容修正：`data/patches/*.json`
+
+数据库（`packages/server/data/*.db`）**不进 git** —— 作答、错题本、收藏、闯关进度都和题库在同一个 SQLite 文件里，每个用户的库都不一样，提交一份上去毫无意义。
+
+但题目本体的内容修正（补材料正文、修题目 → 材料的绑定）需要随代码下发，于是抽成补丁文件放进版本库：
+
+```
+packages/server/data/patches/
+└── 001-material-analysis-bindings.json   # 文件名前缀 = 应用顺序
+```
+
+服务启动时（`createStore` 内）自动对齐，**幂等、只补不改**：
+
+| 补丁字段 | 作用 | 安全边界 |
+| --- | --- | --- |
+| `materials[]` | 写入/更新材料正文 | 只处理 `tk-` 前缀（补丁自带），历史材料一行不碰 |
+| `bindings[]` | `[题id, 材料id]` 补绑定 | 只写 `material_id IS NULL` 的行，**已有绑定绝不覆盖** |
+| `rebindings[]` | `[题id, 材料id]` 纠错覆盖 | 仅人工核对过的错配才用；当前值已正确则跳过 |
+
+对你现有数据的影响：
+
+- **不会覆盖你已有的任何绑定**（`bindings` 只填空）；`rebindings` 是显式纠错，数量极少（本次 74 条，全是把早先错挂的 `M…` 材料改挂到正确材料）。
+- **只在真要写库时才备份**：一次 `VACUUM INTO` 出完整副本 `civil-exam.db.bak-patch-<时间戳>`（已 gitignore）。已是目标态时**零写入、零备份**——实测本机库启动耗时 ~110ms。
+- **题库还没导入也不报错**：补丁里指向的题在本库找不到就**逐条跳过**（有 `unmatched` 计数，日志会提示），命中多少补多少；等你 `pnpm import` 完重启，剩下的自动补上。
+- **重新导入某卷后能自愈**：`pnpm import`（不带 `--merge`）会删掉该卷题目重建，绑定随之丢失；下次启动的廉价比对发现漂移会自动补回，不需要你手动做什么。
+
+```bash
+# 无漂移（正常情况）：什么都不打印
+# 有漂移：
+[data-patch] 补丁 001-material-analysis-bindings | 材料 717 | 新增绑定 7999 | 纠正绑定 74
+[data-patch] 写库前已备份: .../civil-exam.db.bak-patch-1796880986422
+```
+
+**新增一份补丁**：改完本机库后跑 `node scripts/export-data-patch.mjs --out packages/server/data/patches/002-xxx.json`（`--base <旧库>` 可对比旧库，自动分成 `bindings` / `rebindings`），把生成的 JSON 提交即可。补丁只放**内容**，不放用户数据。
+
+设置 `CEP_NO_DB_BACKUP=1` 可跳过备份（CI/测试用）。
 
 ## API 一览
 

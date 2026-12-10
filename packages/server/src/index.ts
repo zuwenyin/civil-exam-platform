@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { createStore } from './store.js';
 import { createRoutes, seedIfEmpty } from './routes.js';
+import type { DataPatchResult } from './db/patches.js';
 
 const PORT = Number(process.env.PORT ?? 3106);
 // 测试/e2e 可用 CEP_DATA_DIR 指向临时数据目录，避免污染真实数据
@@ -45,9 +46,26 @@ export function createImageRoutes(imagesDir: string): Hono {
 const here = dirname(fileURLToPath(import.meta.url));
 const IMAGES_DIR = join(here, '..', 'data', 'images');
 
+/** 启动日志：只有在真的改过库时才说话，正常启动不刷屏 */
+function logDataPatch(r: DataPatchResult): void {
+  if (r.applied.length === 0) {
+    if (r.unmatched > 0) {
+      console.warn(`[data-patch] 有 ${r.unmatched} 道题的内容补丁暂未生效（题库未导入？导入后重启即自动补齐）`);
+    }
+    return;
+  }
+  const bits = [`补丁 ${r.applied.join(', ')}`];
+  if (r.materials) bits.push(`材料 ${r.materials}`);
+  if (r.bindings) bits.push(`新增绑定 ${r.bindings}`);
+  if (r.rebindings) bits.push(`纠正绑定 ${r.rebindings}`);
+  console.log(`[data-patch] ${bits.join(' | ')}`);
+  if (r.backup) console.log(`[data-patch] 写库前已备份: ${r.backup}`);
+}
+
 async function main() {
-  // createStore 内部已完成建表与旧库 user_id 迁移（幂等）
+  // createStore 内部已完成建表、旧库 user_id 迁移、内容补丁对齐（均幂等）
   const store = createStore(DATA_DIR);
+  logDataPatch(store.dataPatch);
   const app = createRoutes(store);
   app.route('/', createImageRoutes(IMAGES_DIR));
   await seedIfEmpty(store);
