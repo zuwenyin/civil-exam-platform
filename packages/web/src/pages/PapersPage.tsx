@@ -11,6 +11,7 @@ export default function PapersPage() {
   const [page, setPage] = useState(1);
   const [provinces, setProvinces] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [filters, setFilters] = useState({
     province: '',
     year: '',
@@ -19,29 +20,33 @@ export default function PapersPage() {
 
   async function load(p: number) {
     setError(null);
+    setBusy(true);
     try {
-      const [result, meta] = await Promise.all([
-        api.listPapers({
-          province: filters.province || undefined,
-          year: filters.year ? Number(filters.year) : undefined,
-          keyword: filters.keyword || undefined,
-          page: p,
-          pageSize: PAGE_SIZE,
-        }),
-        api.listModules(),
-      ]);
+      const result = await api.listPapers({
+        province: filters.province || undefined,
+        year: filters.year ? Number(filters.year) : undefined,
+        keyword: filters.keyword || undefined,
+        page: p,
+        pageSize: PAGE_SIZE,
+      });
       setPapers(result.items);
       setTotal(result.total);
-      setProvinces(meta.provinces);
       setPage(p);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
   useEffect(() => {
     // oxlint-disable-next-line react(set-state-in-effect) -- 首屏加载
     load(1);
+    // 筛选项元数据与分页无关（服务端要扫全库，慢），只取一次，别跟着翻页重复拉
+    api.listModules().then(
+      (meta) => setProvinces(meta.provinces),
+      () => {},
+    );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- 首屏只加载一次
   }, []);
 
@@ -112,7 +117,7 @@ export default function PapersPage() {
         <div className="empty">没有符合条件的试卷，请调整筛选条件。</div>
       ) : (
         <>
-          <div className="grid papers-grid">
+          <div key={page} className={`grid papers-grid page-fade${busy ? ' busy' : ''}`}>
             {papers.map((p) => (
               <Link key={p.id} to={`/papers/${encodeURIComponent(p.id)}`} className="paper-card">
                 <span className="tag">
@@ -134,7 +139,7 @@ export default function PapersPage() {
           <div className="pager">
             <button
               className="btn secondary"
-              disabled={page <= 1}
+              disabled={page <= 1 || busy}
               onClick={() => load(page - 1)}
             >
               上一页
@@ -144,7 +149,7 @@ export default function PapersPage() {
             </span>
             <button
               className="btn secondary"
-              disabled={page >= totalPages}
+              disabled={page >= totalPages || busy}
               onClick={() => load(page + 1)}
             >
               下一页

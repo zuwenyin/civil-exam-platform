@@ -26,6 +26,7 @@ export default function LibraryPage() {
   const [modules, setModules] = useState<string[]>([]);
   const [types, setTypes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [filters, setFilters] = useState({
     province: '',
     year: '',
@@ -36,31 +37,37 @@ export default function LibraryPage() {
 
   async function load(page: number, size = pageSize) {
     setError(null);
+    setBusy(true);
     try {
-      const [result, meta] = await Promise.all([
-        api.listQuestions({
-          province: filters.province || undefined,
-          year: filters.year ? Number(filters.year) : undefined,
-          module: filters.module || undefined,
-          type: filters.type || undefined,
-          keyword: filters.keyword || undefined,
-          page,
-          pageSize: size,
-        }),
-        api.listModules(),
-      ]);
-      setState({ items: result.items, total: result.total, page, pageSize });
-      setProvinces(meta.provinces);
-      setModules(meta.modules);
-      setTypes(meta.types);
+      const result = await api.listQuestions({
+        province: filters.province || undefined,
+        year: filters.year ? Number(filters.year) : undefined,
+        module: filters.module || undefined,
+        type: filters.type || undefined,
+        keyword: filters.keyword || undefined,
+        page,
+        pageSize: size,
+      });
+      setState({ items: result.items, total: result.total, page, pageSize: size });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
   useEffect(() => {
     // oxlint-disable-next-line react(set-state-in-effect) -- 首屏加载
     load(1);
+    // 筛选项元数据与分页无关（服务端要扫全库，慢），只取一次，别跟着翻页重复拉
+    api.listModules().then(
+      (meta) => {
+        setProvinces(meta.provinces);
+        setModules(meta.modules);
+        setTypes(meta.types);
+      },
+      () => {},
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -129,44 +136,46 @@ export default function LibraryPage() {
         <div className="empty">没有符合条件的题目，请调整筛选条件。</div>
       ) : (
         <>
-          {state.items.map((q, idx) => (
-            <div key={q.id} className="question">
-              <div className="question-head">
-                <span className="q-index">{(state.page - 1) * state.pageSize + idx + 1}</span>
-                <span className="q-type">{TYPE_LABEL[q.type] ?? q.type}</span>
-                <span className="q-module">{q.province} · {q.year} · {q.module}</span>
-              </div>
-              <StemView text={q.stem} />
-              <div className="options-row" style={{ display: 'grid', gap: 6, marginTop: 10 }}>
-                {q.options.map((opt, i) => {
-                  const letter = String.fromCharCode(65 + i);
-                  const isAnswer = q.answer.includes(letter);
-                  return (
-                    <div
-                      key={letter}
-                      className={`option${isAnswer ? ' selected' : ''}`}
-                      style={isAnswer ? { cursor: 'default', borderColor: 'var(--ok)', background: 'var(--ok-soft)' } : { cursor: 'default' }}
-                    >
-                      <span className="letter" style={isAnswer ? { background: 'var(--ok)', borderColor: 'var(--ok)', color: '#fff' } : undefined}>
-                        {letter}
-                      </span>
-                      <OptionText text={opt} />
-                      {isAnswer && <span className="badge-ok" style={{ marginLeft: 'auto' }}>正确答案</span>}
-                    </div>
-                  );
-                })}
-              </div>
-              {q.explanation && (
-                <div className="explanation">
-                  <b>解析：</b>
-                  <StemView text={q.explanation} />
+          <div key={state.page} className={`page-fade${busy ? ' busy' : ''}`}>
+            {state.items.map((q, idx) => (
+              <div key={q.id} className="question">
+                <div className="question-head">
+                  <span className="q-index">{(state.page - 1) * state.pageSize + idx + 1}</span>
+                  <span className="q-type">{TYPE_LABEL[q.type] ?? q.type}</span>
+                  <span className="q-module">{q.province} · {q.year} · {q.module}</span>
                 </div>
-              )}
-            </div>
-          ))}
+                <StemView text={q.stem} />
+                <div className="options-row" style={{ display: 'grid', gap: 6, marginTop: 10 }}>
+                  {q.options.map((opt, i) => {
+                    const letter = String.fromCharCode(65 + i);
+                    const isAnswer = q.answer.includes(letter);
+                    return (
+                      <div
+                        key={letter}
+                        className={`option${isAnswer ? ' selected' : ''}`}
+                        style={isAnswer ? { cursor: 'default', borderColor: 'var(--ok)', background: 'var(--ok-soft)' } : { cursor: 'default' }}
+                      >
+                        <span className="letter" style={isAnswer ? { background: 'var(--ok)', borderColor: 'var(--ok)', color: '#fff' } : undefined}>
+                          {letter}
+                        </span>
+                        <OptionText text={opt} />
+                        {isAnswer && <span className="badge-ok" style={{ marginLeft: 'auto' }}>正确答案</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+                {q.explanation && (
+                  <div className="explanation">
+                    <b>解析：</b>
+                    <StemView text={q.explanation} />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
 
           <div className="pager">
-            <button className="btn secondary" disabled={state.page <= 1} onClick={() => load(state.page - 1)}>
+            <button className="btn secondary" disabled={state.page <= 1 || busy} onClick={() => load(state.page - 1)}>
               上一页
             </button>
             <span className="muted">
@@ -201,7 +210,7 @@ export default function LibraryPage() {
                 </option>
               ))}
             </select>
-            <button className="btn secondary" disabled={state.page >= totalPages} onClick={() => load(state.page + 1)}>
+            <button className="btn secondary" disabled={state.page >= totalPages || busy} onClick={() => load(state.page + 1)}>
               下一页
             </button>
           </div>

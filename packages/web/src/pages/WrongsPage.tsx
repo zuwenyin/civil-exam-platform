@@ -117,71 +117,74 @@ export default function WrongsPage() {
         </span>
       </div>
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="loading">加载中…</div>
       ) : visible.length === 0 ? (
         <div className="empty">暂无错题。多去刷题吧，错题会自动归集到这里。</div>
       ) : (
         <>
-          {visible.map((w, idx) => {
-            const q = w.question as Question;
-            const isOpen = expanded.has(q.id);
-            return (
-              <div key={q.id} className={`question${isOpen ? ' expanded' : ''}`}>
-                <div
-                  className="question-head clickable"
-                  onClick={() => toggleExpand(q.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') toggleExpand(q.id);
-                  }}
-                >
-                  <span className="q-index">{idx + 1}</span>
-                  <span className="q-module">{q.module}</span>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    错 {w.wrongCount} 次 · {w.paperTitle}
-                  </span>
-                  <span className="q-expand">{isOpen ? '收起 ▲' : '详情 ▼'}</span>
+          {/* 换页数据到位才换 key，让淡入跟内容一起发生（此页 page 在请求前就变了） */}
+          <div key={items[0]?.question.id ?? page} className={`page-fade${loading ? ' busy' : ''}`}>
+            {visible.map((w, idx) => {
+              const q = w.question as Question;
+              const isOpen = expanded.has(q.id);
+              return (
+                <div key={q.id} className={`question${isOpen ? ' expanded' : ''}`}>
+                  <div
+                    className="question-head clickable"
+                    onClick={() => toggleExpand(q.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') toggleExpand(q.id);
+                    }}
+                  >
+                    <span className="q-index">{idx + 1}</span>
+                    <span className="q-module">{q.module}</span>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      错 {w.wrongCount} 次 · {w.paperTitle}
+                    </span>
+                    <span className="q-expand">{isOpen ? '收起 ▲' : '详情 ▼'}</span>
+                  </div>
+                  {!isOpen ? (
+                    <div className="stem-preview">{q.stem.length > 80 ? q.stem.slice(0, 80) + '…' : q.stem}</div>
+                  ) : (
+                    <>
+                      <StemView text={q.stem} />
+                      {q.options.map((opt, i) => {
+                        const letter = String.fromCharCode(65 + i);
+                        const isCorrect = q.answer.includes(letter);
+                        return (
+                          <div key={letter} className={`option${isCorrect ? ' correct' : ''}`}>
+                            <span className="letter">{letter}</span>
+                            <OptionText text={opt} />
+                          </div>
+                        );
+                      })}
+                      <div className="explain-box">
+                        <b>正确答案：{q.answer.join('')}</b>
+                        <StemView text={q.explanation} />
+                      </div>
+                      <div style={{ marginTop: 10 }}>
+                        <button className="btn secondary" onClick={() => markMastered(q.id)}>
+                          已掌握，移出错题本
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
-                {!isOpen ? (
-                  <div className="stem-preview">{q.stem.length > 80 ? q.stem.slice(0, 80) + '…' : q.stem}</div>
-                ) : (
-                  <>
-                    <StemView text={q.stem} />
-                    {q.options.map((opt, i) => {
-                      const letter = String.fromCharCode(65 + i);
-                      const isCorrect = q.answer.includes(letter);
-                      return (
-                        <div key={letter} className={`option${isCorrect ? ' correct' : ''}`}>
-                          <span className="letter">{letter}</span>
-                          <OptionText text={opt} />
-                        </div>
-                      );
-                    })}
-                    <div className="explain-box">
-                      <b>正确答案：{q.answer.join('')}</b>
-                      <StemView text={q.explanation} />
-                    </div>
-                    <div style={{ marginTop: 10 }}>
-                      <button className="btn secondary" onClick={() => markMastered(q.id)}>
-                        已掌握，移出错题本
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
 
           <div className="pager">
-            <button className="btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            <button className="btn secondary" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>
               上一页
             </button>
             <span className="muted">
               第 {page}/{totalPages} 页 · 共 {total} 题
             </span>
-            <button className="btn secondary" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>
+            <button className="btn secondary" disabled={page >= totalPages || loading} onClick={() => setPage(page + 1)}>
               下一页
             </button>
           </div>
